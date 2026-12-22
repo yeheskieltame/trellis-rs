@@ -7,7 +7,7 @@ Thanks for helping. Bug reports, benchmark results on other Macs and pull reques
 You need an Apple Silicon Mac, macOS 14 or newer, Rust and CMake.
 
 ```sh
-scripts/setup.sh          # downloads MLX, builds, links ~/.local/bin/trellis
+cargo xtask setup         # downloads MLX, builds, links ~/.local/bin/trellis
 trellis doctor            # what is missing
 ```
 

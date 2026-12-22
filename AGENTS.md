@@ -6,7 +6,7 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
 ## Layout
 
 - `crates/trellis-core`: neural networks on the GPU through `mlx-rs` (MLX 0.32.2, its official
-  prebuilt release unpacked in `.mlx-dist` by `scripts/setup.sh`, linked through the patched `vendor/mlx-sys`; never edit vendor/).
+  prebuilt release unpacked in `.mlx-dist` by `cargo xtask setup`, linked through the patched `vendor/mlx-sys`; never edit vendor/).
   `pipeline.rs` orchestrates (`512` and `1024_cascade`), `flow.rs` is the DiT shared by all three
   flows, `kernels.rs` holds fused Metal kernels, `slat_decoder.rs`/`spconv.rs`/`sparse.rs` the sparse
   decoders, `dinov3.rs` the image encoder, `pixal.rs`/`naf.rs` the Pixal3D pipeline (`--pipeline pixal3d`), `imageops.rs` Pillow-exact resizes, `models.rs` the list
@@ -24,7 +24,8 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `studio/`
   (Trellis Studio, the window: `mod.rs` state, jobs and pages, `viewer.rs` the wgpu renderer with its WGSL,
   `widgets.rs` colours and controls, `lang.rs` English to Indonesian; egui and wgpu, no web page).
-- `examples/ranger`: a whole character without an image to 3D model; `build.sh` rebuilds it and is the end to end check of
+- `crates/xtask`: the chores (`cargo xtask setup`, `ranger`, `bench`). No shell scripts in this repo: add chores here.
+- `examples/ranger`: a whole character without an image to 3D model; `cargo xtask ranger` rebuilds it and is the end to end check of
   `sculpt`, `paint`, `rig` and `film`.
 - `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
   other models (Hunyuan3D, `reference/.venv-hunyuan`); scoring is `examples/compare_shape.rs`, pictures are Jolteon.
@@ -63,5 +64,5 @@ cargo build --release                       # target/release/trellis
 cargo test -p trellis-mesh --release        # mesh unit tests
 cargo test -p trellis-cli studio -- --ignored   # presses through Studio without a screen, pictures in target/studio
 ./target/release/examples/parity_flow       # after: reference/.venv/bin/python parity/ref_flow.py
-scripts/setup.sh                            # fresh machine: MLX, build, link ~/.local/bin/trellis
+cargo xtask setup                           # fresh machine: MLX, build, link ~/.local/bin/trellis
 ```

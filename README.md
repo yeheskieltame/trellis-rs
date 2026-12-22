@@ -15,7 +15,7 @@ so you get the same models without Python, CUDA or a cloud account.
   baked onto the new mesh. Seconds, CPU only.
 - **Characters:** sculpt soft shapes from text, paint a model from drawings, find a skeleton and make it
   walk, film it. CPU only.
-- **Studio:** a local web page to generate, inspect, edit and compare versions. Works offline.
+- **Studio:** a native Mac window to generate, repair, animate and export, with every version kept.
 - **Built for agents:** every command speaks JSON with stable error codes, and `trellis mcp` serves the
   same tools to Claude, Codex or any MCP client.
 
@@ -26,7 +26,7 @@ You need an Apple Silicon Mac (macOS 14 or newer), [Rust](https://rustup.rs) and
 
 ```sh
 git clone https://github.com/yeheskieltame/trellis-rs && cd trellis-rs
-scripts/setup.sh                  # downloads MLX, builds, links ~/.local/bin/trellis
+cargo xtask setup                 # downloads MLX, builds, links ~/.local/bin/trellis
 trellis setup                     # downloads the models into the Hugging Face cache (~15 GB, once)
 trellis generate photo.png -o chair.glb
 ```
@@ -73,7 +73,7 @@ trellis ui              # opens the window
 trellis ui chair.glb    # with a model or a photo
 ```
 
-![Trellis Studio with a walking figure and its skeleton](docs/img/studio.jpg)
+![Trellis Studio, a Mac window with a walking figure](docs/img/studio.webp)
 
 A native Mac window, all Rust: egui for the controls, wgpu for the model. No browser, no server, no
 JavaScript. Drop a photo to make a model, or drop a GLB, OBJ or STL to work on it.
@@ -81,6 +81,10 @@ JavaScript. Drop a photo to make a model, or drop a GLB, OBJ or STL to work on i
 - **Repair:** shows what is wrong with the mesh and offers the fix. Every version stays, with its picture.
 - **Animate:** finds the skeleton, plays the walk, lets you drag through time and see the bones.
 - **Export:** the files, a folder for a game, or a film as MP4.
+
+| Drop a file | See the bones | Count the polygons |
+|---|---|---|
+| ![First page: drop a photo or a 3D model](docs/img/studio-welcome.jpg) | ![The skeleton drawn over the figure](docs/img/studio-skeleton.jpg) | ![The same figure with 4,994 triangles, edges shown](docs/img/studio-polygons.jpg) |
 
 English and Bahasa Indonesia.
 

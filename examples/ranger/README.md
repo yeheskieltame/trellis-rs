@@ -1,7 +1,7 @@
 # A ranger from text and drawings
 
 Rowan Vale, a mountain ranger, made without any image to 3D model: Codex drew him, Claude described his
-shape in text, and Rust tools did the rest on the CPU. `./build.sh` rebuilds him in about 10 seconds.
+shape in text, and Rust tools did the rest on the CPU. `cargo xtask ranger` rebuilds him in about 10 seconds.
 
 | Step | Who | Files |
 |---|---|---|
@@ -19,7 +19,7 @@ trellis edit out/ranger.glb -o game.glb --faces 30000 --texture-size 2048 --norm
 trellis rig game.glb -o ranger.glb
 ```
 
-The full version from `build.sh` has 105,000 triangles, a 4K texture for the outfit and a 2K one for the head.
+The full version from `cargo xtask ranger` has 105,000 triangles, a 4K texture for the outfit and a 2K one for the head.
 
 What to know before you copy the recipe: the drawings of the different sides must show the same figure in the same
 pose, with parallel lines as in a blueprint. Surfaces no drawing shows (under the arms, inside the collar) get

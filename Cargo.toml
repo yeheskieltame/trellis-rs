@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/trellis-core", "crates/trellis-mesh", "crates/trellis-cli"]
+members = ["crates/trellis-core", "crates/trellis-mesh", "crates/trellis-cli", "crates/xtask"]
 
 [workspace.package]
 version = "0.1.0"

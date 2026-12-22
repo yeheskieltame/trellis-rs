@@ -33,6 +33,8 @@ fn window(size: [f32; 2], id: bool) -> (Window, MutexGuard<'static, ()>, PathBuf
 fn picture(h: &mut Window, name: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
     std::fs::create_dir_all(&dir).unwrap();
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(12);
     h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
 }
 
@@ -77,6 +79,7 @@ fn from_the_first_page_to_a_walking_figure() {
     let v = &h.state().versions[1];
     assert!(v.info.mesh.faces <= 5000 && v.clips.is_empty() && v.origin == Origin::Edit(1));
     h.state_mut().viewer.wire = true;
+    h.state_mut().toast = None;
     h.run_steps(3);
     picture(&mut h, "5-polygons");
     h.state_mut().viewer.wire = false;

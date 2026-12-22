@@ -1,7 +1,7 @@
 # Comparing image to 3D models
 
 Eight real objects with a known shape (4 Google Scanned Objects, CC BY 4.0, from the GoogleResearch
-collection on Gazebo Fuel; 4 Poly Haven, CC0, `fetch_polyhaven.sh`) are
+collection on Gazebo Fuel; 4 Poly Haven, CC0, `cargo xtask bench polyhaven`) are
 rendered to a photo. Each model rebuilds the object, the result is fitted to the real one and the
 visible surface is measured. Everything lands in `out/bench`.
 
@@ -23,8 +23,8 @@ What to keep in mind:
 - 16 GB is tight: close other heavy apps before the 1024 modes, or they swap and take 4 times as long.
 
 ```sh
-bench/run_trellis.sh target/release/trellis out/bench/gen/trellis512 out/bench/img/*.png -- --pipeline 512
+cargo xtask bench run out/bench/gen/trellis512 out/bench/img/*.png -- --pipeline 512
 cd out/bench && ../../reference/.venv-hunyuan/bin/python ../../bench/run_hunyuan.py 2.0 gen/hy20 img/*.png
-bench/score.sh                               # table per model
-bench/pictures.sh trellis512 hy20            # out/bench/pics/clay.png, rendered with Jolteon
+cargo xtask bench score                      # table per model
+cargo xtask bench pictures trellis512 hy20   # out/bench/pics/clay.png, rendered with Jolteon
 ```

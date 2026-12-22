@@ -1,4 +1,7 @@
-# MLX comes prebuilt from its official release, in .mlx-dist (see scripts/setup.sh),
+# MLX comes prebuilt from its official release, in .mlx-dist (see crates/xtask),
 # so no Metal compiler is needed to build.
+[alias]
+xtask = "run -q --release -p xtask --"
+
 [env]
 MLX_SYSTEM_DIR = { value = ".mlx-dist/mlx", relative = true }
