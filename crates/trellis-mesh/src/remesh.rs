@@ -35,28 +35,32 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
         assert!(r.is_multiple_of(2), "resolution {res} has no power-of-two base <= 32");
         r /= 2;
     }
-    let keep = |c: [u32; 3], r: u32| -> bool {
+    // Active voxels with the triangle nearest to their centre: a good first guess for the queries of
+    // their children and corners.
+    let keep = |c: [u32; 3], r: u32, seed: u32| -> Option<([u32; 3], u32)> {
         let thresh = (0.87 * (scale64 / r as f64)) as f32;
         let rf = r as f32;
         let p = c.map(|x| ((x as f32 + 0.5) / rf - 0.5) * scale);
         // Only distances below eps + thresh can pass; the exact test decides.
-        match bvh.closest_within(p, (eps + thresh) * 1.001 + 1e-7) {
-            Some(h) => (h.dist - eps).abs() < thresh,
-            None => false,
-        }
+        let (dist, tri) = bvh.near(p, (eps + thresh) * 1.001 + 1e-7, seed)?;
+        ((dist - eps).abs() < thresh).then_some((c, tri))
     };
     let r0 = r;
-    let mut coords: Vec<[u32; 3]> =
-        (0..r0 * r0 * r0).into_par_iter().with_min_len(64).map(|i| [i / (r0 * r0), i / r0 % r0, i % r0]).filter(|&c| keep(c, r0)).collect();
+    let mut active: Vec<([u32; 3], u32)> = (0..r0 * r0 * r0)
+        .into_par_iter()
+        .with_min_len(64)
+        .filter_map(|i| keep([i / (r0 * r0), i / r0 % r0, i % r0], r0, u32::MAX))
+        .collect();
     while r < res {
         r *= 2;
-        coords = coords
+        active = active
             .par_iter()
             .with_min_len(64)
-            .flat_map_iter(|&c| OFFSETS8.iter().map(move |o| [2 * c[0] + o[0], 2 * c[1] + o[1], 2 * c[2] + o[2]]))
-            .filter(|&c| keep(c, r))
+            .flat_map_iter(|&(c, seed)| OFFSETS8.iter().map(move |o| ([2 * c[0] + o[0], 2 * c[1] + o[1], 2 * c[2] + o[2]], seed)))
+            .filter_map(|(c, seed)| keep(c, r, seed))
             .collect();
     }
+    let (coords, seeds): (Vec<[u32; 3]>, Vec<u32>) = active.into_par_iter().unzip();
     let nvox = coords.len();
     tracing::debug!("remesh: {nvox} active voxels at {res}");
     if nvox == 0 {
@@ -74,23 +78,31 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
         vox.binary_search_by_key(&k, |e| e.0).ok().map(|i| vox[i].1)
     };
 
-    // Step 2: UDF - eps at every corner of an active voxel.
-    let n_vert = res as u64 + 1;
-    let mut corners: Vec<u64> = coords
-        .par_iter()
-        .with_min_len(256)
-        .flat_map_iter(|&c| OFFSETS8.iter().map(move |o| key([c[0] + o[0], c[1] + o[1], c[2] + o[2]], n_vert)))
-        .collect();
-    corners.par_sort_unstable();
-    corners.dedup();
+    // Step 2: UDF - eps at every corner of an active voxel, one x plane after the other. The corners
+    // of a plane are four shifted copies of two sorted lists, which `sort` merges.
+    let plane: Vec<usize> = (0..=res as u64).into_par_iter().map(|x| vox.partition_point(|e| e.0 < x * n_vox * n_vox)).collect();
+    let n_vert = res + 1;
     let rf = res as f32;
-    let values: Vec<f32> = corners
-        .par_iter()
-        .with_min_len(256)
-        .map(|&k| {
-            let g = [k / (n_vert * n_vert), k / n_vert % n_vert, k % n_vert];
-            let p = g.map(|x| (x as f32 / rf - 0.5) * scale);
-            bvh.closest(p).dist - eps
+    let corners: Vec<(Vec<u32>, Vec<f32>)> = (0..n_vert as usize)
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|x| {
+            let voxels = &vox[plane[x.saturating_sub(1)]..plane[(x + 1).min(res as usize)]];
+            let mut at: Vec<(u32, u32)> = Vec::with_capacity(4 * voxels.len());
+            for (dy, dz) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                at.extend(voxels.iter().map(|&(_, i)| {
+                    let c = coords[i as usize];
+                    ((c[1] + dy) * n_vert + c[2] + dz, seeds[i as usize])
+                }));
+            }
+            at.sort_by_key(|e| e.0);
+            at.dedup_by_key(|e| e.0);
+            at.iter()
+                .map(|&(k, seed)| {
+                    let p = [x as u32, k / n_vert, k % n_vert].map(|x| (x as f32 / rf - 0.5) * scale);
+                    (k, bvh.near(p, f32::INFINITY, seed).map_or(f32::INFINITY, |h| h.0) - eps)
+                })
+                .unzip()
         })
         .collect();
 
@@ -100,10 +112,13 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
         .par_iter()
         .with_min_len(256)
         .map(|&c| {
-            let cv: [f32; 8] = std::array::from_fn(|i| {
-                let g = [c[0] + (i as u32 & 1), c[1] + (i as u32 >> 1 & 1), c[2] + (i as u32 >> 2 & 1)];
-                values[corners.binary_search(&key(g, n_vert)).unwrap()]
-            });
+            let mut cv = [0f32; 8];
+            for i in 0..4 {
+                let (keys, values) = &corners[c[0] as usize + (i & 1)];
+                let at = keys.binary_search(&((c[1] + (i as u32 >> 1)) * n_vert + c[2])).unwrap();
+                // The next corner along z has the next key.
+                (cv[i], cv[i + 4]) = (values[at], values[at + 1]);
+            }
             let val = |d: [usize; 3]| cv[d[0] + 2 * d[1] + 4 * d[2]];
             let mut sum = [0f32; 3];
             let mut count = 0i32;

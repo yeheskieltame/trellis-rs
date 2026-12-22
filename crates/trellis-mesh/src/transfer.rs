@@ -293,7 +293,7 @@ pub fn bake(uv: &UvMesh, tan: &[[f32; 4]], src: &Source, opts: &BakeOptions) -> 
         let unknown: Vec<bool> = acc.par_iter().map(|a| a[9] == 0.0).collect();
         let get = |i: usize, k: usize| acc[i][k] / acc[i][9].max(1.0);
         timed("bake: fill gutters", || {
-            let plan = TeleaPlan::new(size, size, &unknown);
+            let plan = TeleaPlan::gutters(size, size, &unknown);
             let image = |f: &(dyn Fn(usize) -> [u8; 3] + Sync), radius: f32| {
                 let mut out = vec![0u8; size * size * 3];
                 out.par_chunks_mut(3).enumerate().for_each(|(i, o)| {
@@ -392,7 +392,7 @@ fn occlusion(uv: &UvMesh, src: &Source, size: usize) -> Vec<u8> {
         img[at as usize] = v;
         unknown[at as usize] = false;
     }
-    TeleaPlan::new(n, n, &unknown).apply(&mut img, 1, 2.0);
+    TeleaPlan::gutters(n, n, &unknown).apply(&mut img, 1, 2.0);
     if n == size {
         return img;
     }

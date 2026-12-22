@@ -237,7 +237,7 @@ pub fn bake(uv: &UvMesh, original: &Mesh, bvh: &Bvh, raw: &VoxelOutput, size: u3
     drop(attrs);
 
     timed("bake: inpaint", || {
-        let plan = TeleaPlan::new(n, n, &unknown);
+        let plan = TeleaPlan::gutters(n, n, &unknown);
         rayon::join(|| plan.apply_impl(&mut base, 3, 3.0, true), || plan.apply_impl(&mut mra, 3, 1.0, false));
     });
 

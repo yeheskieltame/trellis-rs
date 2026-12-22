@@ -1,10 +1,10 @@
 //! CuMesh parallel QEM simplification (spec §3.4, `CuMesh/src/simplify.cu`).
 //!
 //! Every step rebuilds adjacency from scratch, prices each edge collapse, and collapses an
-//! independent set of edges whose packed `(cost, edge id)` key is the minimum over all faces
+//! independent set of edges (a few with `optimal`) whose packed `(cost, edge id)` key is the minimum over all faces
 //! around both endpoints. The result does not depend on thread scheduling.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 
 use rayon::prelude::*;
 
@@ -14,6 +14,11 @@ const THRESH: f64 = 1e-8;
 const LAMBDA_EDGE_LENGTH: f32 = 1e-2;
 const LAMBDA_SKINNY: f32 = 1e-3;
 const MAX_STEPS: usize = 200;
+/// Independent sets chosen per pricing of the edges (`optimal`; the original chooses one).
+const MAX_ROUNDS: usize = 3;
+/// With `optimal`, each step collapses among this share of the cheapest edges, instead of raising a
+/// fixed threshold until enough of them qualify.
+const CHEAPEST: f64 = 0.1;
 
 /// Simplifies until the face count is at most `target_faces` (the last step stops there instead of
 /// overshooting by several percent as the original does).
@@ -71,14 +76,15 @@ struct Workspace {
     v2f_cur: Vec<u32>,
     v2f: Vec<u32>,
     boundary: Vec<u8>,
-    /// Edges `(min, max)` sorted, grouped by their min vertex.
-    edge_off: Vec<u32>,
+    /// Edges `(min, max)`, sorted.
     edges: Vec<[u32; 2]>,
     planes: Vec<[f32; 4]>,
     qems: Vec<Qem>,
     costs: Vec<f32>,
     vert_min: Vec<u64>,
-    face_min: Vec<u64>,
+    /// Edges still up for collapse in this step, and the list for the next round.
+    live: Vec<u32>,
+    next: Vec<u32>,
     collapses: Vec<u32>,
     vert_kept: Vec<u8>,
     face_kept: Vec<u8>,
@@ -219,42 +225,63 @@ fn simplify_step(mesh: &mut Mesh, ws: &mut Workspace, lambda_len: f32, lambda_sk
     build_vert2face(&mesh.faces, nv, ws);
     build_edges(&mesh.faces, nv, ws);
     compute_qems(mesh, ws);
-    compute_costs(mesh, ws, lambda_len, lambda_skinny);
-
-    // Per-face minimum key over all edges touching the face. An edge reaches every face around
-    // either endpoint, so the face minimum is the minimum of its vertices' minima.
-    ws.vert_min.clear();
-    ws.vert_min.resize(nv, u64::MAX);
-    {
-        let vmin = atomic_u64(&mut ws.vert_min);
-        ws.edges.par_iter().zip(ws.costs.par_iter()).enumerate().with_min_len(4096).for_each(|(i, (&[e0, e1], &c))| {
-            let key = pack_key(i, c);
-            vmin[e0 as usize].fetch_min(key, Relaxed);
-            vmin[e1 as usize].fetch_min(key, Relaxed);
-        });
-    }
-    let vmin = &ws.vert_min;
-    ws.face_min.clear();
-    ws.face_min.par_extend(
-        mesh.faces.par_iter().with_min_len(4096).map(|f| vmin[f[0] as usize].min(vmin[f[1] as usize]).min(vmin[f[2] as usize])),
-    );
+    let thresh = if ws.optimal { cheap_cost(mesh, ws, lambda_len, lambda_skinny) } else { thresh };
+    compute_costs(mesh, ws, lambda_len, lambda_skinny, thresh);
 
     let (optimal, max_collapses) = (ws.optimal, if ws.max_remove == 0 { usize::MAX } else { ws.max_remove.div_ceil(2) });
-    // Independent set: cost under the threshold and minimal on every face around both endpoints.
-    let (off, v2f, fmin) = (&ws.v2f_off, &ws.v2f, &ws.face_min);
+    let (edges, costs, off, v2f, faces) = (&ws.edges, &ws.costs, &ws.v2f_off, &ws.v2f, &mesh.faces);
     let around = |v: u32| &v2f[off[v as usize] as usize..off[v as usize + 1] as usize];
+    let ring = |[e0, e1]: [u32; 2]| around(e0).iter().chain(around(e1)).flat_map(|&f| faces[f as usize]);
+    // Written as in CUDA (`if (cost > thresh) return;`), so NaN costs stay eligible.
+    let eligible = |c: f32| !(c > thresh || (optimal && c == f32::INFINITY));
+    ws.live.clear();
+    // The original lets every edge compete, which only matters to edges with a NaN cost.
+    ws.live.par_extend(costs.par_iter().enumerate().with_min_len(4096).filter_map(|(i, &c)| (!optimal || eligible(c)).then_some(i as u32)));
+
+    // Independent sets: an edge whose key is the minimum of its whole one-ring collapses. Pricing the
+    // edges costs far more than choosing among them, so choose again among those the collapses so far
+    // do not touch: their neighbourhood, and with it their price, is unchanged.
     ws.collapses.clear();
-    ws.collapses.par_extend(ws.edges.par_iter().zip(ws.costs.par_iter()).enumerate().with_min_len(4096).filter_map(
-        |(i, (&[e0, e1], &c))| {
-            // Written as in CUDA (`if (cost > thresh) return;`), so NaN costs stay eligible.
-            if c > thresh || (optimal && c == f32::INFINITY) {
-                return None;
-            }
-            let key = pack_key(i, c);
-            let ok = around(e0).iter().chain(around(e1)).all(|&f| fmin[f as usize] == key);
-            ok.then_some(i as u32)
-        },
-    ));
+    ws.vert_kept.clear();
+    ws.vert_kept.resize(nv, 1);
+    for _ in 0..if optimal { MAX_ROUNDS } else { 1 } {
+        ws.vert_min.clear();
+        ws.vert_min.resize(nv, u64::MAX);
+        {
+            let vmin = atomic_u64(&mut ws.vert_min);
+            ws.live.par_iter().with_min_len(4096).for_each(|&i| {
+                let key = pack_key(i as usize, costs[i as usize]);
+                for v in edges[i as usize] {
+                    vmin[v as usize].fetch_min(key, Relaxed);
+                }
+            });
+        }
+        let vmin = &ws.vert_min;
+        let first = ws.collapses.len();
+        ws.collapses.par_extend(ws.live.par_iter().copied().with_min_len(4096).filter(|&i| {
+            let (e, c) = (edges[i as usize], costs[i as usize]);
+            let key = pack_key(i as usize, c);
+            eligible(c) && e.iter().all(|&v| vmin[v as usize] == key) && ring(e).all(|v| vmin[v as usize] >= key)
+        }));
+        let chosen = &ws.collapses[first..];
+        if chosen.len() * 50 < first || ws.collapses.len() >= max_collapses {
+            break;
+        }
+        // From here `vert_kept` marks, with 2, vertices of faces that a chosen collapse changes.
+        let marks = SyncPtr(ws.vert_kept.as_mut_ptr());
+        // SAFETY: racing writes all store the same byte through an atomic.
+        let mark = |v: u32| unsafe { (*marks.get().add(v as usize).cast::<AtomicU8>()).store(2, Relaxed) };
+        chosen.par_iter().with_min_len(1024).for_each(|&i| ring(edges[i as usize]).for_each(mark));
+        let marked = &ws.vert_kept;
+        ws.next.clear();
+        ws.next.par_extend(
+            ws.live.par_iter().copied().with_min_len(4096).filter(|&i| edges[i as usize].iter().all(|&v| marked[v as usize] != 2)),
+        );
+        std::mem::swap(&mut ws.live, &mut ws.next);
+        if ws.live.is_empty() {
+            break;
+        }
+    }
 
     if ws.collapses.len() > max_collapses {
         let costs = &ws.costs;
@@ -379,58 +406,51 @@ fn build_edges(faces: &[[u32; 3]], nv: usize, ws: &mut Workspace) {
     let (off, v2f) = (&ws.v2f_off, &ws.v2f);
     ws.boundary.clear();
     ws.boundary.resize(nv, 0);
-    ws.edge_off.clear();
-    ws.edge_off.resize(nv + 1, 0);
-    ws.boundary.par_iter_mut().zip(ws.edge_off[..nv].par_iter_mut()).enumerate().with_min_len(1024).for_each_init(
-        Vec::new,
-        |scratch, (v, (bnd, cnt))| {
-            gather_neighbors(v as u32, faces, &v2f[off[v] as usize..off[v + 1] as usize], scratch);
-            let mut i = 0;
-            while i < scratch.len() {
-                let u = scratch[i];
-                let mut j = i + 1;
-                while j < scratch.len() && scratch[j] == u {
-                    j += 1;
+    const CHUNK: usize = 1 << 14;
+    let parts: Vec<Vec<[u32; 2]>> = ws
+        .boundary
+        .par_chunks_mut(CHUNK)
+        .enumerate()
+        .map(|(c, bnd)| {
+            let (mut out, mut scratch) = (Vec::with_capacity(bnd.len() * 3 + bnd.len() / 4), Vec::new());
+            for (k, bnd) in bnd.iter_mut().enumerate() {
+                let v = c * CHUNK + k;
+                gather_neighbors(v as u32, faces, &v2f[off[v] as usize..off[v + 1] as usize], &mut scratch);
+                for same in scratch.chunk_by(|a, b| a == b) {
+                    if same.len() == 1 {
+                        *bnd = 1;
+                    }
+                    if same[0] > v as u32 {
+                        out.push([v as u32, same[0]]);
+                    }
                 }
-                if j - i == 1 {
-                    *bnd = 1;
-                }
-                if u > v as u32 {
-                    *cnt += 1;
-                }
-                i = j;
             }
-        },
-    );
-    let ne = exclusive_scan(&mut ws.edge_off);
+            out
+        })
+        .collect();
     ws.edges.clear();
-    ws.edges.resize(ne, [0; 2]);
-    let out = SyncPtr(ws.edges.as_mut_ptr());
-    let eoff = &ws.edge_off;
-    (0..nv).into_par_iter().with_min_len(1024).for_each_init(Vec::new, |scratch, v| {
-        if eoff[v] == eoff[v + 1] {
-            return;
-        }
-        gather_neighbors(v as u32, faces, &v2f[off[v] as usize..off[v + 1] as usize], scratch);
-        let mut w = eoff[v] as usize;
-        let mut last = u32::MAX;
-        for &u in scratch.iter() {
-            if u > v as u32 && u != last {
-                unsafe { *out.get().add(w) = [v as u32, u] };
-                w += 1;
-                last = u;
-            }
-        }
-    });
+    ws.edges.resize(parts.iter().map(Vec::len).sum(), [0; 2]);
+    let mut rest = &mut ws.edges[..];
+    let mut slots = Vec::with_capacity(parts.len());
+    for p in &parts {
+        let (slot, tail) = rest.split_at_mut(p.len());
+        slots.push(slot);
+        rest = tail;
+    }
+    slots.into_par_iter().zip(&parts).for_each(|(slot, p)| slot.copy_from_slice(p));
 }
 
 fn compute_qems(mesh: &Mesh, ws: &mut Workspace) {
-    let verts = &mesh.vertices;
+    let (verts, optimal) = (&mesh.vertices, ws.optimal);
     ws.planes.clear();
     ws.planes.par_extend(mesh.faces.par_iter().with_min_len(4096).map(|f| {
         let a = verts[f[0] as usize];
         let n = cross(sub(verts[f[1] as usize], a), sub(verts[f[2] as usize], a));
-        let n = scale(n, 1.0 / dot(n, n).sqrt());
+        let n2 = dot(n, n);
+        if optimal && !(n2 > 0.0) {
+            return [0.0; 4]; // a degenerate face has no plane; the original gets NaN here
+        }
+        let n = scale(n, 1.0 / n2.sqrt());
         [n[0], n[1], n[2], -dot(n, a)]
     }));
     let (off, v2f, planes) = (&ws.v2f_off, &ws.v2f, &ws.planes);
@@ -475,38 +495,57 @@ fn incident_tri(t: [u32; 3], keep: u32, other: u32, verts: &[[f32; 3]], v_new: [
     Some(Some(1.0 - shape))
 }
 
-fn compute_costs(mesh: &Mesh, ws: &mut Workspace, lambda_len: f32, lambda_skinny: f32) {
+/// The cost below which the cheapest [`CHEAPEST`] of the edges lie, from an even sample.
+fn cheap_cost(mesh: &Mesh, ws: &Workspace, lambda_len: f32, lambda_skinny: f32) -> f32 {
+    let step = (ws.edges.len() / 100_000).max(1);
+    let mut c: Vec<f32> =
+        ws.edges.par_iter().step_by(step).map(|&e| edge_cost(mesh, ws, e, lambda_len, lambda_skinny, f32::INFINITY)).collect();
+    let k = (c.len() as f64 * CHEAPEST) as usize;
+    *c.select_nth_unstable_by(k, f32::total_cmp).1
+}
+
+fn compute_costs(mesh: &Mesh, ws: &mut Workspace, lambda_len: f32, lambda_skinny: f32, thresh: f32) {
+    let mut costs = std::mem::take(&mut ws.costs);
+    costs.clear();
+    let w = &*ws;
+    costs.par_extend(w.edges.par_iter().with_min_len(2048).map(|&e| edge_cost(mesh, w, e, lambda_len, lambda_skinny, thresh)));
+    ws.costs = costs;
+}
+
+/// What collapsing the edge costs. Over `thresh` it may be a lower bound: the skinny term, which is
+/// never negative, is then left out.
+fn edge_cost(mesh: &Mesh, ws: &Workspace, [e0, e1]: [u32; 2], lambda_len: f32, lambda_skinny: f32, thresh: f32) -> f32 {
     let (verts, faces) = (&mesh.vertices, &mesh.faces);
     let (off, v2f, qems, boundary) = (&ws.v2f_off, &ws.v2f, &ws.qems, &ws.boundary);
     let around = |v: u32| &v2f[off[v as usize] as usize..off[v as usize + 1] as usize];
-    ws.costs.clear();
-    ws.costs.par_extend(ws.edges.par_iter().with_min_len(2048).map(|&[e0, e1]| {
-        let p0 = verts[e0 as usize];
-        let p1 = verts[e1 as usize];
-        let v = target_position(ws.optimal, qems, boundary, e0, e1, p0, p1);
-        let mut cost = 0.0f32;
-        cost += qems[e0 as usize].plus(&qems[e1 as usize]).evaluate(v);
-        let len2 = norm2(sub(p1, p0));
-        cost += lambda_len * len2;
-        let mut skinny = 0.0f32;
-        let mut num_tri = 0u32;
-        let sides = around(e0).iter().map(|&f| (f, e0, e1)).chain(around(e1).iter().map(|&f| (f, e1, e0)));
-        for (f, keep, other) in sides {
-            match incident_tri(faces[f as usize], keep, other, verts, v) {
-                None => return f32::INFINITY,
-                Some(Some(s)) => {
-                    skinny += s;
-                    num_tri += 1;
-                }
-                Some(None) => {}
+    let p0 = verts[e0 as usize];
+    let p1 = verts[e1 as usize];
+    let v = target_position(ws.optimal, qems, boundary, e0, e1, p0, p1);
+    let mut cost = 0.0f32;
+    cost += qems[e0 as usize].plus(&qems[e1 as usize]).evaluate(v);
+    let len2 = norm2(sub(p1, p0));
+    cost += lambda_len * len2;
+    if cost > thresh {
+        return cost;
+    }
+    let mut skinny = 0.0f32;
+    let mut num_tri = 0u32;
+    let sides = around(e0).iter().map(|&f| (f, e0, e1)).chain(around(e1).iter().map(|&f| (f, e1, e0)));
+    for (f, keep, other) in sides {
+        match incident_tri(faces[f as usize], keep, other, verts, v) {
+            None => return f32::INFINITY,
+            Some(Some(s)) => {
+                skinny += s;
+                num_tri += 1;
             }
+            Some(None) => {}
         }
-        if num_tri > 0 {
-            skinny /= num_tri as f32;
-        }
-        cost += lambda_skinny * skinny * len2;
-        cost
-    }));
+    }
+    if num_tri > 0 {
+        skinny /= num_tri as f32;
+    }
+    cost += lambda_skinny * skinny * len2;
+    cost
 }
 
 #[cfg(test)]

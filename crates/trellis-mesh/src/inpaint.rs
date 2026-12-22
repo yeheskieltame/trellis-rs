@@ -14,6 +14,8 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use rayon::prelude::*;
+
 const KNOWN: u8 = 0;
 const BAND: u8 = 1;
 const INSIDE: u8 = 2;
@@ -145,10 +147,26 @@ pub struct TeleaPlan {
     order: Vec<u32>,
     /// Arrival times: 1e6 for known pixels, 0 on the band, the inner march elsewhere.
     t: Vec<f32>,
+    /// Some unknown pixels lie beyond the march's limit and get a flat fill instead.
+    far: bool,
 }
+
+/// How far from the known pixels a texture gutter is inpainted (texels): what bilinear sampling
+/// reaches down to the third mip level. Beyond it nothing is ever seen.
+const GUTTER: f32 = 4.0;
 
 impl TeleaPlan {
     pub fn new(w: usize, h: usize, unknown: &[bool]) -> Self {
+        Self::within(w, h, unknown, f32::INFINITY)
+    }
+
+    /// For texture atlases: inpaints only near the charts and fills the rest with the average colour
+    /// of its surroundings, which is what coarse mip levels need.
+    pub fn gutters(w: usize, h: usize, unknown: &[bool]) -> Self {
+        Self::within(w, h, unknown, GUTTER)
+    }
+
+    fn within(w: usize, h: usize, unknown: &[bool], limit: f32) -> Self {
         assert_eq!(unknown.len(), w * h);
         let (ew, eh) = (w + 2, h + 2);
         let mut mask = vec![KNOWN; ew * eh];
@@ -181,6 +199,7 @@ impl TeleaPlan {
             heap.push(p, 0.0);
         }
         let mut order = Vec::new();
+        let mut far = false;
         while let Some(pp) = heap.pop() {
             let pp = pp as usize;
             f[pp] = KNOWN;
@@ -198,6 +217,10 @@ impl TeleaPlan {
                 let p = i as usize * ew + j as usize;
                 if f[p] == INSIDE {
                     let dist = min4_solve(&f, &t, p, ew);
+                    if dist > limit {
+                        far = true;
+                        continue;
+                    }
                     t[p] = dist;
                     f[p] = BAND;
                     heap.push(p as u32, dist);
@@ -205,7 +228,7 @@ impl TeleaPlan {
                 }
             }
         }
-        Self { w, h, mask, band, order, t }
+        Self { w, h, mask, band, order, t, far }
     }
 
     /// Arrival times including the outer march (`icvCalcFMM(..., negate=true)`) over known
@@ -328,6 +351,59 @@ impl TeleaPlan {
                 }
             }
         }
+        if self.far {
+            self.fill_far(img, channels);
+        }
+    }
+
+    /// Gives every pixel the march did not reach the mean of the smallest power-of-two block around it
+    /// that holds a reached one.
+    fn fill_far(&self, img: &mut [u8], channels: usize) {
+        let (w, ew) = (self.w, self.w + 2);
+        let unreached = |r: usize, c: usize| {
+            let p = (r + 1) * ew + c + 1;
+            self.mask[p] == INSIDE && self.t[p] == 1.0e6
+        };
+        // Level k holds, per block of 2^(k+1) pixels, the mean and whether there is one.
+        let half = |w: usize, h: usize, get: &(dyn Fn(usize, usize) -> Option<[f32; 4]> + Sync)| -> Vec<Option<[f32; 4]>> {
+            let hw = w.div_ceil(2);
+            let mut out = vec![None; hw * h.div_ceil(2)];
+            out.par_chunks_mut(hw).enumerate().for_each(|(r, row)| {
+                for (c, o) in row.iter_mut().enumerate() {
+                    let (mut sum, mut n) = ([0f32; 4], 0.0);
+                    for (y, x) in [(2 * r, 2 * c), (2 * r, 2 * c + 1), (2 * r + 1, 2 * c), (2 * r + 1, 2 * c + 1)] {
+                        if let Some(v) = (y < h && x < w).then(|| get(y, x)).flatten() {
+                            sum.iter_mut().zip(v).for_each(|(s, v)| *s += v);
+                            n += 1.0;
+                        }
+                    }
+                    *o = (n > 0.0).then(|| sum.map(|s| s / n));
+                }
+            });
+            out
+        };
+        let mut levels = Vec::new();
+        {
+            let img = &*img;
+            let pixel = |r: usize, c: usize| {
+                let at = (r * w + c) * channels;
+                (!unreached(r, c)).then(|| std::array::from_fn(|k| if k < channels { img[at + k] as f32 } else { 0.0 }))
+            };
+            levels.push((w.div_ceil(2), half(w, self.h, &pixel)));
+        }
+        while levels.last().unwrap().1.len() > 1 {
+            let (lw, last) = levels.last().unwrap();
+            let next = half(*lw, last.len() / lw, &|r, c| last[r * lw + c]);
+            levels.push((lw.div_ceil(2), next));
+        }
+        img.par_chunks_mut(w * channels).enumerate().for_each(|(r, row)| {
+            for (c, px) in row.chunks_exact_mut(channels).enumerate() {
+                if unreached(r, c) {
+                    let mean = levels.iter().enumerate().find_map(|(k, (lw, l))| l[(r >> (k + 1)) * lw + (c >> (k + 1))]);
+                    px.iter_mut().zip(mean.unwrap_or_default()).for_each(|(p, v)| *p = v.round() as u8);
+                }
+            }
+        });
     }
 
     fn run<const CN: usize>(&self, img: &mut [u8], t: &[f32], disc: &[Tap], range: usize) {
@@ -617,6 +693,24 @@ mod tests {
                 assert!((img[p * 3] as i32 - v).abs() <= 24, "pixel {p}: {} vs {v}", img[p * 3]);
                 assert!((img[p * 3 + 1] as i32 - 100).abs() <= 3);
             }
+        }
+    }
+
+    /// Near the charts the gutter fill is plain Telea; everything else gets a colour in between.
+    #[test]
+    fn gutters_match_telea_near_the_charts() {
+        let (w, h) = (97, 64);
+        let known = |i: usize| (i % w) / 6 == 2 || (i / w > 50 && i % w > 90);
+        let unknown: Vec<bool> = (0..w * h).map(|i| !known(i)).collect();
+        let img: Vec<u8> = (0..w * h * 3).map(|i| if known(i / 3) { 100 + (i % 50) as u8 } else { 0 }).collect();
+        let (mut full, mut near) = (img.clone(), img);
+        TeleaPlan::new(w, h, &unknown).apply(&mut full, 3, 3.0);
+        TeleaPlan::gutters(w, h, &unknown).apply(&mut near, 3, 3.0);
+        for i in 0..w * h {
+            if (9..=20).contains(&(i % w)) {
+                assert_eq!(full[i * 3..i * 3 + 3], near[i * 3..i * 3 + 3], "pixel {i}");
+            }
+            assert!(near[i * 3..i * 3 + 3].iter().all(|v| (90..=160).contains(v)), "pixel {i}");
         }
     }
 

@@ -459,13 +459,31 @@ impl Bvh {
     /// Closest point among triangles with squared distance below `best`.
     /// Returns `(squared distance, leaf-order triangle, uvw)`.
     #[inline]
-    fn search(&self, p: [f32; 3], mut best: f32) -> Option<(f32, u32, [f32; 3])> {
+    fn search(&self, p: [f32; 3], best: f32) -> Option<(f32, u32, [f32; 3])> {
+        self.search_from(p, best, u32::MAX)
+    }
+
+    /// Distance and leaf-order triangle of the closest point nearer than `max_dist`. `seed`, the triangle
+    /// found for a point nearby (or `u32::MAX`), only makes it faster.
+    #[inline]
+    pub(crate) fn near(&self, p: [f32; 3], max_dist: f32, seed: u32) -> Option<(f32, u32)> {
+        self.search_from(p, max_dist * max_dist, seed).map(|(d2, t, _)| (d2.sqrt(), t))
+    }
+
+    #[inline]
+    fn search_from(&self, p: [f32; 3], mut best: f32, seed: u32) -> Option<(f32, u32, [f32; 3])> {
         let nodes = &self.nodes[..];
         if nodes.is_empty() || !(box_d2(&nodes[0], p) < best) {
             return None;
         }
         let mut found = u32::MAX;
         let mut found_uvw = [0.0; 3];
+        if seed != u32::MAX {
+            let (d2, uvw) = closest_on_triangle(p, &self.tris[seed as usize]);
+            if d2 < best {
+                (best, found, found_uvw) = (d2, seed, uvw);
+            }
+        }
         let mut stack = [MaybeUninit::<(u32, f32)>::uninit(); STACK];
         let mut sp = 0usize;
         let mut node = 0usize;
