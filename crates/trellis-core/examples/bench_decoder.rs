@@ -31,8 +31,8 @@ fn load_coords(path: &str) -> Result<(i32, Vec<[i32; 3]>)> {
     let n = u64::from_le_bytes(len) as usize;
     let mut buf = vec![0u8; n * 4];
     f.read_exact(&mut buf)?;
-    let flat: Vec<i32> = buf.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect();
-    Ok((i32::from_le_bytes(res), flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()))
+    let flat: Vec<i32> = buf.as_chunks::<4>().0.iter().map(|b| i32::from_le_bytes(*b)).collect();
+    Ok((i32::from_le_bytes(res), flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect()))
 }
 
 fn key(c: [i32; 3]) -> u64 {
@@ -98,7 +98,7 @@ fn main() -> Result<()> {
             let secs = t.elapsed().as_secs_f32();
             let active = nbr.iter().filter(|&&j| j != n as i32).count();
             let mut per_k = [0usize; 27];
-            for row in nbr.chunks_exact(27) {
+            for row in nbr.as_chunks::<27>().0.iter() {
                 for (k, &j) in row.iter().enumerate() {
                     per_k[k] += (j != n as i32) as usize;
                 }

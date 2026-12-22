@@ -134,7 +134,7 @@ pub fn export_glb(raw: &VoxelOutput, opts: &ExportOptions, path: &Path) -> anyho
         let detail = transfer::bake(&uv, &tangents, &source, &bake);
         maps.normal = detail.normal;
         if let (Some(orm), Some(ao)) = (&mut maps.orm, &detail.orm) {
-            orm.chunks_exact_mut(3).zip(ao.chunks_exact(3)).for_each(|(o, a)| o[0] = a[0]);
+            orm.as_chunks_mut::<3>().0.iter_mut().zip(ao.as_chunks::<3>().0).for_each(|(o, a)| o[0] = a[0]);
             maps.has_occlusion = true;
         }
     }

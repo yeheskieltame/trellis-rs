@@ -308,8 +308,10 @@ pub fn bake(uv: &UvMesh, tan: &[[f32; 4]], src: &Source, opts: &BakeOptions) -> 
                 let rgb = |i: usize| [0, 1, 2].map(|k| to_u8(get(i, k)));
                 let rma = |i: usize| [to_u8(get(i, 4)), to_u8(get(i, 5)), to_u8(get(i, 3))];
                 let (rgb, rma) = rayon::join(|| image(&rgb, 3.0), || image(&rma, 1.0));
-                maps.base_color = Some(rgb.chunks_exact(3).zip(rma.chunks_exact(3)).flat_map(|(c, a)| [c[0], c[1], c[2], a[2]]).collect());
-                maps.orm = Some(rma.chunks_exact(3).flat_map(|x| [255, x[0], x[1]]).collect());
+                maps.base_color = Some(
+                    rgb.as_chunks::<3>().0.iter().zip(rma.as_chunks::<3>().0.iter()).flat_map(|(c, a)| [c[0], c[1], c[2], a[2]]).collect(),
+                );
+                maps.orm = Some(rma.as_chunks::<3>().0.iter().flat_map(|x| [255, x[0], x[1]]).collect());
             }
             if opts.normal {
                 let nrm = |i: usize| {

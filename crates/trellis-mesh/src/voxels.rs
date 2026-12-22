@@ -72,7 +72,7 @@ impl VoxelOutput {
         let mut res = [0u8; 4];
         f.read_exact(&mut res)?;
         let flat: Vec<i32> = read_vec(&mut f)?;
-        let coords = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let coords = flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
         let vertices = read_vec(&mut f)?;
         let inter: Vec<u8> = read_vec(&mut f)?;
         let quad_lerp = read_vec(&mut f)?;

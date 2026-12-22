@@ -11,7 +11,7 @@ use trellis_core::Result;
 
 fn coords_of(a: &mlx_rs::Array) -> Result<Vec<[i32; 3]>> {
     let v: Vec<i32> = a.as_dtype(Dtype::Int32)?.to_vec_cast()?;
-    Ok(v.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+    Ok(v.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect())
 }
 
 fn main() -> Result<()> {
@@ -27,7 +27,7 @@ fn main() -> Result<()> {
     let mut guide = Vec::new();
     for i in 0..4 {
         let flags: Vec<u8> = data.get(&format!("sub{i}"))?.to_vec_cast()?;
-        let mask = flags.chunks_exact(8).map(|c| c.iter().enumerate().fold(0u8, |m, (s, &f)| m | ((f & 1) << s))).collect();
+        let mask = flags.as_chunks::<8>().0.iter().map(|c| c.iter().enumerate().fold(0u8, |m, (s, &f)| m | ((f & 1) << s))).collect();
         guide.push(Subdivision { mask });
     }
 

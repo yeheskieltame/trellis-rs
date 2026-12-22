@@ -36,7 +36,7 @@ impl Image8 {
     pub fn to_rgb(&self) -> Image8 {
         let data = match self.channels {
             3 => self.data.clone(),
-            4 => self.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+            4 => self.data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect(),
             _ => self.data.iter().step_by(self.channels).flat_map(|&v| [v, v, v]).collect(),
         };
         Image8 { width: self.width, height: self.height, channels: 3, data }
@@ -44,7 +44,7 @@ impl Image8 {
 
     /// True when the image has an alpha channel that is not fully opaque.
     pub fn has_alpha(&self) -> bool {
-        self.channels == 4 && self.data.chunks_exact(4).any(|p| p[3] != 255)
+        self.channels == 4 && self.data.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
     }
 }
 
@@ -176,7 +176,7 @@ pub fn resize(img: &Image8, out_w: usize, out_h: usize, filter: Filter) -> Image
     let c = img.channels;
     let mut data = img.data.clone();
     if c == 4 {
-        for p in data.chunks_exact_mut(4) {
+        for p in data.as_chunks_mut::<4>().0.iter_mut() {
             let a = p[3];
             for v in &mut p[..3] {
                 *v = muldiv255(*v, a);
@@ -193,7 +193,7 @@ pub fn resize(img: &Image8, out_w: usize, out_h: usize, filter: Filter) -> Image
         h = out_h;
     }
     if c == 4 {
-        for p in data.chunks_exact_mut(4) {
+        for p in data.as_chunks_mut::<4>().0.iter_mut() {
             let a = p[3] as u32;
             if a != 0 && a != 255 {
                 for v in &mut p[..3] {

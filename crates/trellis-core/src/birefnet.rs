@@ -696,7 +696,7 @@ impl BiRefNet {
     pub fn remove_background(&self, img: &Image8) -> Result<Image8> {
         let rgb = img.to_rgb();
         let mask = self.predict_mask(&rgb)?;
-        let data = rgb.data.chunks_exact(3).zip(&mask.data).flat_map(|(p, &a)| [p[0], p[1], p[2], a]).collect();
+        let data = rgb.data.as_chunks::<3>().0.iter().zip(&mask.data).flat_map(|(p, &a)| [p[0], p[1], p[2], a]).collect();
         Ok(Image8 { width: rgb.width, height: rgb.height, channels: 4, data })
     }
 }

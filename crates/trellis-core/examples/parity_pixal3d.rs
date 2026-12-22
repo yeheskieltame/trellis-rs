@@ -55,7 +55,7 @@ fn main() -> Result<()> {
         cfg.dtype = Some("float32".into());
         let model = FlowDit::load(cfg, &Weights::load(&hub::resolve(PIXAL3D_REPO, &format!("ckpts/{name}.safetensors"))?)?)?;
         let flat: Vec<i32> = d.get("coords")?.as_dtype(Dtype::Int32)?.to_vec_cast()?;
-        let coords: Vec<[i32; 3]> = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let coords: Vec<[i32; 3]> = flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
         let ctx = model.prepare_context(&d.get("cond")?)?;
         let proj = d.get("proj")?.expand_dims(0)?;
         let got = model.forward_projected(&d.get("x")?.expand_dims(0)?, &[700.0], &ctx, Some(&proj), model.rope(&coords).as_ref())?;

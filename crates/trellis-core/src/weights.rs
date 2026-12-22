@@ -39,7 +39,7 @@ impl Weights {
             let e: Entry = serde_json::from_value(e)?;
             anyhow::ensure!(e.dtype == "F32", "{name} is {}, not F32", e.dtype);
             let raw = data.get(e.data_offsets[0]..e.data_offsets[1]).context("truncated safetensors")?;
-            let v: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let v: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             map.insert(name, Array::from_slice(&v, &e.shape));
         }
         Ok(Self::from_map(map))

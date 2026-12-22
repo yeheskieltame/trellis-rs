@@ -16,7 +16,7 @@ fn main() -> Result<()> {
     cfg.dtype = Some("float32".into());
     let model = FlowDit::load(cfg, &Weights::load(&hub::resolve(repo, &format!("ckpts/{name}.safetensors"))?)?)?;
     let flat: Vec<i32> = data.get("coords")?.as_dtype(Dtype::Int32)?.to_vec_cast()?;
-    let coords: Vec<[i32; 3]> = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let coords: Vec<[i32; 3]> = flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
     let mut x = data.get("x")?.expand_dims(0)?;
     if data.contains("concat") {
         x = mlx_rs::ops::concatenate(&[x, data.get("concat")?.expand_dims(0)?], -1)?;

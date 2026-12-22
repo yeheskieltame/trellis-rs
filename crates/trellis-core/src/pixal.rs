@@ -82,7 +82,7 @@ pub fn condition(
         let taps: Vec<_> = image.iter().flat_map(|&(u, v)| bilinear(u, v, size as f32, target as usize)).collect();
         let pixels: Vec<(u32, u32)> = taps.iter().map(|t| t.0).collect();
         let fine = naf.sample(&guide.data, size as i32, patches, n, target, &pixels)?;
-        for (o, (taps, fine)) in out.chunks_exact_mut(width).zip(taps.chunks_exact(4).zip(fine.chunks_exact(4 * channels))) {
+        for (o, (taps, fine)) in out.chunks_exact_mut(width).zip(taps.as_chunks::<4>().0.iter().zip(fine.chunks_exact(4 * channels))) {
             for (t, f) in taps.iter().zip(fine.chunks_exact(channels)) {
                 o[channels..].iter_mut().zip(f).for_each(|(o, f)| *o += t.1 * f);
             }

@@ -332,7 +332,7 @@ fn load_glb(bytes: &[u8]) -> Result<Model> {
             ensure!(idx.iter().all(|&i| (i as usize) < pos.len()), "an index points past the last vertex");
             let mat = prim["material"].as_u64().map_or(default_material, |m| m as u32);
             ensure!(mat <= default_material, "missing material {mat}");
-            for t in idx.chunks_exact(3) {
+            for t in idx.as_chunks::<3>().0 {
                 let t = if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] };
                 out.mesh.faces.push(t.map(|i| i + base));
                 out.face_material.push(mat);
@@ -482,7 +482,7 @@ fn load_stl(bytes: &[u8]) -> Result<Model> {
     let count = bytes.get(80..84).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     // Binary files may also start with "solid", so the size decides.
     if count.is_some_and(|n| n.checked_mul(50).is_some_and(|b| b + 84 == bytes.len())) {
-        for t in bytes[84..].chunks_exact(50) {
+        for t in bytes[84..].as_chunks::<50>().0 {
             for k in 0..3 {
                 v.push(std::array::from_fn(|i| f32::from_le_bytes(t[12 + k * 12 + i * 4..][..4].try_into().unwrap())));
             }

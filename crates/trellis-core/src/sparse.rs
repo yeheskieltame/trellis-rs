@@ -175,8 +175,12 @@ impl Subdivision {
         let pos = logits.gt(Array::from_f32(0.0).as_dtype(logits.dtype())?)?.as_dtype(mlx_rs::Dtype::Uint8)?;
         pos.eval()?;
         let flags: &[u8] = pos.as_slice();
-        let mask =
-            flags.chunks_exact(8).map(|c| c.iter().enumerate().fold(0u8, |m, (s, &f)| if f != 0 { m | (1 << s) } else { m })).collect();
+        let mask = flags
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| c.iter().enumerate().fold(0u8, |m, (s, &f)| if f != 0 { m | (1 << s) } else { m }))
+            .collect();
         Ok(Self { mask })
     }
 }
