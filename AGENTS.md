@@ -19,7 +19,7 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   mirror, report), `hidden.rs` (faces never seen from outside), `transfer.rs` (bakes colour, normal
   and occlusion maps from one mesh to another).
 - `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
-  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `ui.rs`
+  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `ui.rs`
   (local server of Trellis Studio; the page is `ui/index.html` and `ui/viewer.js`, built into the
   binary).
 - `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
@@ -33,6 +33,8 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   `parity/ref_*.py` and `examples/parity_*` pair; fp32 results agree to ~1e-6 relative today.
 - The raw decoder mesh winds its faces by axis, not by side: never trust its normals
   (`transfer::Source::new(.., oriented: false)`).
+- `simplify_with(.., optimal: false)` must stay bit-exact with CuMesh (test `simplify_matches_reference`); speed work goes
+  into `optimal: true`. After changes there run `examples/simplify_error.rs`, after changes in `uv/` run `examples/uv_quality.rs`.
 - `clean::make_watertight` relies on every step keeping each edge balanced (walked as often one way
   as the other). Deleting single faces breaks that; collapse or flip instead.
 - Call `trellis_core::init()` first in every binary or example (turns off MLX's TF32 matmuls).

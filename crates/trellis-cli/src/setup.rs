@@ -98,15 +98,21 @@ pub fn doctor() -> Value {
     })
 }
 
-/// The Rust tools that take over after generation (github.com/wrong-nebula). `null` when not installed.
-fn companions() -> Value {
-    let search: Vec<PathBuf> = std::env::var_os("PATH")
+/// Where a companion tool is installed: on the PATH (which apps started from the Dock hardly have) or in
+/// the usual places.
+pub fn find_tool(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .chain(dirs::home_dir().map(|h| h.join(".local/bin")))
         .chain(dirs::home_dir().map(|h| h.join(".cargo/bin")))
-        .collect();
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// The Rust tools that take over after generation (github.com/wrong-nebula). `null` when not installed.
+fn companions() -> Value {
     let mut out = serde_json::Map::new();
     for (name, role) in [
         ("hullyeah", "repair, LODs, UV atlas, collision hulls"),
@@ -114,11 +120,7 @@ fn companions() -> Value {
         ("bonedry", "skeletons, skinning, animation"),
         ("sculta", "CAD modelling (B-rep)"),
     ] {
-        let found = search
-            .iter()
-            .map(|d| d.join(name))
-            .find(|p| p.is_file())
-            .map(|path| json!({ "path": path, "version": tool_version(&path), "role": role }));
+        let found = find_tool(name).map(|path| json!({ "path": path, "version": tool_version(&path), "role": role }));
         out.insert(name.into(), found.unwrap_or(Value::Null));
     }
     Value::Object(out)

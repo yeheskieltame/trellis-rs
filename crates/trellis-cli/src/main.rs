@@ -1,5 +1,6 @@
 mod errors;
 mod mcp;
+mod pack;
 mod run;
 mod setup;
 mod ui;
@@ -75,8 +76,8 @@ struct EditArgs {
     #[arg(long)]
     faces: Option<usize>,
     /// Extra files `<output>_lod1`, `_lod2`, ... each with half the triangles of the one before.
-    #[arg(long, default_value_t = 0, value_name = "N")]
-    lods: usize,
+    #[arg(long, value_name = "N")]
+    lods: Option<usize>,
     /// Bake the source's surface detail into a normal map, so a light mesh keeps its look.
     #[arg(long)]
     normal_map: bool,
@@ -124,6 +125,29 @@ struct EditArgs {
     no_preview: bool,
 }
 
+impl EditArgs {
+    fn options(self) -> trellis_mesh::edit::EditOptions {
+        trellis_mesh::edit::EditOptions {
+            clean: !self.no_clean,
+            min_part: self.min_part,
+            keep_parts: self.keep_parts,
+            remove_hidden: self.remove_hidden,
+            fill_holes: self.fill_holes,
+            remesh: self.remesh,
+            smooth: self.smooth,
+            mirror: self.mirror,
+            faces: self.faces,
+            lods: self.lods.unwrap_or(0),
+            smooth_angle: self.smooth_angle,
+            normal_map: self.normal_map,
+            occlusion: self.ao,
+            texture_size: self.texture_size,
+            size: self.size,
+            ground: self.ground,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Generate a textured GLB from one image (any background; transparent PNGs skip background removal).
@@ -155,7 +179,7 @@ enum Cmd {
         #[command(flatten)]
         export: ExportArgs,
     },
-    /// Export a GLB from a raw voxel file saved with `--save-raw` (no inference, ~30 s).
+    /// Export a GLB from a raw voxel file saved with `--save-raw` (no inference, ~25 s).
     Export {
         raw: PathBuf,
         #[arg(short, long)]
@@ -170,6 +194,23 @@ enum Cmd {
         /// Output .glb, .obj or .stl (default: <input>.edit.glb).
         #[arg(short, long)]
         output: Option<PathBuf>,
+        #[command(flatten)]
+        edit: EditArgs,
+    },
+    /// Make a folder a game can use from any model: cleaned model with normal map (20,000 triangles unless
+    /// `--faces`), 2 levels of detail, collision hulls (Hullyeah), a beauty render (Jolteon), `asset.json`.
+    /// Takes the options of `edit`. Without those two tools the rest is still made.
+    Pack {
+        input: PathBuf,
+        /// Output folder (default: <input>.pack).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Most convex pieces for collision, 0 for none.
+        #[arg(long, default_value_t = pack::DEFAULT_HULLS)]
+        hulls: usize,
+        /// Skip the beauty render.
+        #[arg(long)]
+        no_render: bool,
         #[command(flatten)]
         edit: EditArgs,
     },
@@ -275,29 +316,18 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
             run::generate(&params, &mut |e| out.event(e))
         }
         Cmd::Export { raw, output, export } => run::export(&ExportJob { raw, output, export: export.params() }),
-        Cmd::Edit { input, output, edit: e } => run::edit(&EditJob {
-            input,
-            output,
-            preview: !e.no_preview,
-            options: trellis_mesh::edit::EditOptions {
-                clean: !e.no_clean,
-                min_part: e.min_part,
-                keep_parts: e.keep_parts,
-                remove_hidden: e.remove_hidden,
-                fill_holes: e.fill_holes,
-                remesh: e.remesh,
-                smooth: e.smooth,
-                mirror: e.mirror,
-                faces: e.faces,
-                lods: e.lods,
-                smooth_angle: e.smooth_angle,
-                normal_map: e.normal_map,
-                occlusion: e.ao,
-                texture_size: e.texture_size,
-                size: e.size,
-                ground: e.ground,
-            },
-        }),
+        Cmd::Edit { input, output, edit } => run::edit(&EditJob { input, output, preview: !edit.no_preview, options: edit.options() }),
+        Cmd::Pack { input, output, hulls, no_render, edit } => {
+            let lods = edit.lods.unwrap_or(pack::DEFAULT_LODS);
+            pack::pack(&pack::PackJob {
+                input,
+                output_dir: output,
+                hulls,
+                render: !no_render,
+                preview: !edit.no_preview,
+                options: trellis_mesh::edit::EditOptions { lods, ..edit.options() },
+            })
+        }
         Cmd::Inspect { input } => run::inspect(&input),
         Cmd::Preview { glb, output, reference, size, wireframe } => {
             let output = output.unwrap_or_else(|| run::preview_path(&glb));

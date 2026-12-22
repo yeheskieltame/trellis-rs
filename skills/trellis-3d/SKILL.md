@@ -39,7 +39,7 @@ trellis generate photo.jpg -o out/chair.glb --json
 - `--normal-map` bakes the detail lost in simplification; worth it below about 200k faces. `--ao`
   bakes ambient occlusion.
 - `--save-raw out/chair.trlvox` keeps the decoder output, so `trellis export` can re-export with
-  other face or texture settings in ~30 s without rerunning inference.
+  other face or texture settings in ~25 s without rerunning inference.
 
 ### Long runs and agent shell timeouts
 
@@ -71,6 +71,7 @@ Works on GLB, OBJ and STL, also ones not made here. CPU only, seconds, no models
 
 ```sh
 trellis inspect chair.glb --json     # triangles, holes, hidden faces, watertight, UVs, and "advice"
+trellis pack chair.glb -o chair_game --size 1 --json   # everything for a game in one folder, about 4 s
 trellis edit chair.glb -o game.glb --remove-hidden --faces 20000 --normal-map --lods 2 --json
 trellis edit chair.glb -o print.stl --remesh 256 --size 0.1 --ground --json
 ```
@@ -102,6 +103,7 @@ Checked on 2026-12-22 with a TRELLIS.2 lion (300k triangles, 2048 texture):
 
 | Step | Tool | What works today |
 |---|---|---|
+| All of it for a game | `trellis pack a.glb -o folder` | Model with normal map, `_lod1`, `_lod2`, `.collision.glb` (only the `UCX_` hulls, same place and size as the model), `.render.png`, `.preview.png`, `asset.json`. Takes the options of `edit` plus `--hulls N` and `--no-render`. Read `skipped` in the result: a missing tool is not an error |
 | Fewer triangles, LODs, holes, normal map | `trellis edit` | Keeps the texture. `--faces 20000 --normal-map` takes 2 s |
 | Collision hulls, physics, mesh checks | `hullyeah eval --in a.glb -e 'decompose(max_hulls=8)' --glb b.glb` | Hulls (`UCX_*`) and LOD nodes are right. **0.4.0 drops the textures on every step** (UVs stay); only `bake_maps(res=1024)` writes them again, darker and with 43% UV use. Fixed in [PR #29](https://github.com/wrong-nebula/hullyeah/pull/29), not released yet |
 | Look at it | `jolteon render a.glb --mode pt --backend gpu --sheet 4view --out a.png` | Reads our textures and Y up correctly, 0.1 to 0.4 s |
@@ -135,7 +137,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 `trellis mcp` serves the same features over the Model Context Protocol (stdio). Tools:
 `check_setup`, `download_models`, `generate_3d` (returns a job id), `get_job` (waits up to 55 s
 per call, returns the preview image when done), `list_jobs`, `export_glb`, `preview_glb`,
-`inspect_model`, `edit_model` (same options as `trellis edit`, with underscores; waits for the
+`inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `edit_model` (same options as `trellis edit`, with underscores; waits for the
 result by default).
 
 - Claude Code: `claude mcp add trellis -- trellis mcp`

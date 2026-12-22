@@ -15,6 +15,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::errors;
+use crate::pack::{self, PackJob};
 use crate::run::{self, EditJob, ExportJob, GenerateParams};
 use crate::setup;
 
@@ -28,13 +29,16 @@ done or failed. A finished job returns the .glb path and a preview image (input 
 the result. Typical time on an M5: 6 minutes for pipeline 1024_cascade (default, most detail), 75 s for \
 pipeline 512. Jobs run one at a time; extra jobs queue. Any GLB, OBJ or STL (generated or not) can then be \
 improved in seconds: inspect_model lists what is wrong with it and which option fixes it, edit_model repairs, \
-reduces polygons, bakes normal maps, makes levels of detail, remeshes, smooths, mirrors and resizes.";
+reduces polygons, bakes normal maps, makes levels of detail, remeshes, smooths, mirrors and resizes. \
+pack_model does the whole finish for a game in one call: light model with normal map, levels of detail, \
+collision hulls and a beauty render in one folder.";
 
 #[derive(Clone)]
 enum Work {
     Generate(GenerateParams),
     Export(ExportJob),
     Edit(EditJob),
+    Pack(PackJob),
     Setup,
 }
 
@@ -104,6 +108,7 @@ fn worker(jobs: Arc<Jobs>, rx: mpsc::Receiver<(String, Work)>) {
             Work::Generate(p) => run::generate(p, &mut emit),
             Work::Export(p) => run::export(p),
             Work::Edit(p) => run::edit(p),
+            Work::Pack(p) => pack::pack(p),
             Work::Setup => setup_all(&mut emit),
         }));
         let (status, result) = match outcome {
@@ -187,6 +192,24 @@ fn schema_edit() -> Value {
     })
 }
 
+/// The options of `edit_model`, without the ones `pack` decides itself.
+fn schema_pack() -> Value {
+    let mut s = schema_edit();
+    let p = s["properties"].as_object_mut().unwrap();
+    for k in ["output", "normal_map", "remove_hidden", "ground"] {
+        p.remove(k);
+    }
+    p["faces"]["default"] = json!(pack::DEFAULT_FACES);
+    p["lods"]["default"] = json!(pack::DEFAULT_LODS);
+    p.insert(
+        "output_dir".into(),
+        json!({ "type": "string", "description": "Absolute path of the folder to write (default: <input>.pack)." }),
+    );
+    p.insert("hulls".into(), json!({ "type": "integer", "default": pack::DEFAULT_HULLS, "minimum": 0, "maximum": 64, "description": "Most convex pieces for collision, 0 for none. Needs hullyeah." }));
+    p.insert("render".into(), json!({ "type": "boolean", "default": true, "description": "Beauty render. Needs jolteon." }));
+    s
+}
+
 fn tools() -> Value {
     json!([
         {
@@ -227,7 +250,7 @@ fn tools() -> Value {
         },
         {
             "name": "export_glb",
-            "description": "Re-export a .glb from a raw voxel file saved with save_raw (no inference, ~30 s), e.g. with fewer faces or a smaller texture. Returns a job id.",
+            "description": "Re-export a .glb from a raw voxel file saved with save_raw (no inference, ~25 s), e.g. with fewer faces or a smaller texture. Returns a job id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -254,6 +277,11 @@ fn tools() -> Value {
             "name": "edit_model",
             "description": "Clean up and optimise a .glb, .obj or .stl. Always repairs it (unless clean is false) and, when textured, bakes the look onto the new mesh. Returns a job id; most edits finish within the default wait.",
             "inputSchema": schema_edit(),
+        },
+        {
+            "name": "pack_model",
+            "description": "Turn any .glb, .obj or .stl into a folder a game can use: cleaned model with normal map, levels of detail, UCX_ collision hulls, beauty render and asset.json. Steps whose tool is missing are listed in `skipped`. Returns a job id; usually finishes within the default wait.",
+            "inputSchema": schema_pack(),
         },
         {
             "name": "check_setup",
@@ -290,6 +318,20 @@ fn render_preview(glb: &std::path::Path, reference: Option<&std::path::Path>, si
 
 fn wait_arg(args: &Value, default: u64) -> Duration {
     Duration::from_secs(args["wait_seconds"].as_u64().unwrap_or(default).min(MAX_WAIT_S))
+}
+
+/// Job fields stay at the top, everything else is an edit option.
+fn with_options(mut params: Value, fields: &[&str]) -> Value {
+    let mut job = serde_json::Map::new();
+    if let Some(o) = params.as_object_mut() {
+        for k in fields {
+            if let Some(v) = o.remove(*k) {
+                job.insert((*k).into(), v);
+            }
+        }
+    }
+    job.insert("options".into(), params);
+    Value::Object(job)
 }
 
 impl Server {
@@ -331,7 +373,7 @@ impl Server {
     fn start_job(&self, kind: &'static str, work: Work, args: &Value) -> Result<Value> {
         let id = self.submit(kind, work);
         // Edits take seconds, the rest minutes.
-        let wait = if kind == "edit" { MAX_WAIT_S } else { 0 };
+        let wait = if matches!(kind, "edit" | "pack") { MAX_WAIT_S } else { 0 };
         let job = self.jobs.wait(&id, wait_arg(args, wait)).context("job vanished")?;
         self.job_response(&job)
     }
@@ -369,19 +411,18 @@ impl Server {
                 self.start_job("export", Work::Export(p), &args)
             }
             "edit_model" => {
-                // Job fields stay at the top, everything else is an edit option.
-                let mut job = serde_json::Map::new();
-                if let Some(o) = params.as_object_mut() {
-                    for k in ["input", "output", "preview"] {
-                        if let Some(v) = o.remove(k) {
-                            job.insert(k.into(), v);
-                        }
-                    }
-                }
-                job.insert("options".into(), params);
-                let p: EditJob = serde_json::from_value(Value::Object(job)).map_err(invalid)?;
+                let p: EditJob = serde_json::from_value(with_options(params, &["input", "output", "preview"])).map_err(invalid)?;
                 p.options.validate().map_err(|e| errors::InvalidInput(e.to_string()))?;
                 self.start_job("edit", Work::Edit(p), &args)
+            }
+            "pack_model" => {
+                if params["lods"].is_null() {
+                    params["lods"] = json!(pack::DEFAULT_LODS);
+                }
+                let fields = ["input", "output_dir", "hulls", "render", "preview"];
+                let p: PackJob = serde_json::from_value(with_options(params, &fields)).map_err(invalid)?;
+                pack::check(&p)?;
+                self.start_job("pack", Work::Pack(p), &args)
             }
             "inspect_model" => {
                 let input = args["input"].as_str().context("input is required")?;

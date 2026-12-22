@@ -54,12 +54,15 @@ Any background works. A transparent PNG skips background removal. Each run also 
 
 ```sh
 trellis inspect chair.glb                                           # what is wrong and which option fixes it
+trellis pack chair.glb --size 1                                              # a folder a game can use
 trellis edit chair.glb --remove-hidden --faces 20000 --normal-map --lods 2    # for games and the web
 trellis edit chair.glb --remesh 256 --size 0.1 --ground -o print.stl          # watertight, for printing
 trellis edit chair.glb --mirror x --smooth 5 -o chair.obj
 ```
 
-`trellis edit --help` lists every option. These commands need neither the GPU nor the models.
+`trellis pack` makes, in about 4 seconds, a 20,000 triangle model with a normal map, two levels of detail,
+`UCX_` collision hulls, a beauty render and `asset.json`. The hulls need Hullyeah and the render needs
+Jolteon (below); without them the rest is still made. `trellis edit --help` lists every option. These commands need neither the GPU nor the models.
 
 ## Studio
 
@@ -96,6 +99,7 @@ MCP server, so an agent can drive the whole chain. `trellis doctor` shows which 
 
 | Step | Tool | Command |
 |---|---|---|
+| All of the next three in one go | trellis with Hullyeah and Jolteon | `trellis pack a.glb` |
 | Lighter mesh, LODs, normal map | trellis | `trellis edit a.glb --faces 20000 --normal-map --lods 2 -o game.glb` |
 | Collision hulls, physics checks | [Hullyeah](https://github.com/wrong-nebula/hullyeah) | `hullyeah eval --in game.glb -e 'decompose(max_hulls=8)' --glb hulls.glb` |
 | Look at it under real light | [Jolteon](https://github.com/wrong-nebula/jolteon) | `jolteon render game.glb --mode pt --backend gpu --sheet 4view --out game.png` |
