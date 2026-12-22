@@ -1,0 +1,201 @@
+//! English is the source text; Indonesian is looked up by it.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static INDONESIAN: AtomicBool = AtomicBool::new(false);
+
+pub fn indonesian() -> bool {
+    INDONESIAN.load(Ordering::Relaxed)
+}
+
+fn remembered() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("trellis-ui/language")
+}
+
+/// The last choice, else the language of the Mac.
+pub fn load() {
+    let id = match std::fs::read_to_string(remembered()) {
+        Ok(s) => s.trim() == "id",
+        Err(_) => std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"id") || o.stdout.starts_with(b"in_")),
+    };
+    set(id);
+}
+
+pub fn set(id: bool) {
+    INDONESIAN.store(id, Ordering::Relaxed);
+}
+
+pub fn toggle() {
+    let id = !indonesian();
+    set(id);
+    let _ = std::fs::write(remembered(), if id { "id" } else { "en" });
+}
+
+/// The text in the chosen language.
+pub fn t(s: &str) -> &str {
+    if !indonesian() {
+        return s;
+    }
+    TEXT.iter().find(|x| x.0 == s).map_or(s, |x| x.1)
+}
+
+/// A text with `{0}`, `{1}` filled in.
+pub fn fill(s: &str, values: &[&str]) -> String {
+    let mut out = t(s).to_string();
+    for (k, v) in values.iter().enumerate() {
+        out = out.replace(&format!("{{{k}}}"), v);
+    }
+    out
+}
+
+pub fn num(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k).is_multiple_of(3) {
+            out.push(if indonesian() { '.' } else { ',' });
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Two decimals at most.
+pub fn decimal(x: f32) -> String {
+    let s = format!("{x:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if indonesian() {
+        s.replace('.', ",")
+    } else {
+        s.into()
+    }
+}
+
+pub fn mb(bytes: u64) -> String {
+    format!("{} MB", decimal((bytes as f32 / 1e5).round() / 10.0))
+}
+
+#[rustfmt::skip]
+const TEXT: &[(&str, &str)] = &[
+    ("3D model. Drag to turn, scroll to zoom, Shift and drag to pan, double click to go back to the start.",
+     "Model 3D. Seret untuk memutar, gulir untuk memperbesar, Shift dan seret untuk menggeser, klik dua kali untuk kembali ke awal."),
+    ("Texture", "Tekstur"), ("Shape", "Bentuk"), ("Normals", "Normal"), ("Polygons", "Poligon"),
+    ("Drop a photo or a 3D model here.", "Taruh foto atau model 3D di sini."),
+    ("A photo becomes a 3D model. Models open right away to repair, animate and export. Everything runs on this Mac.",
+     "Foto dibuat jadi model 3D. Model langsung dibuka untuk dirapikan, digerakkan, dan diekspor. Semuanya dikerjakan di Mac ini."),
+    ("Choose a file", "Pilih file"), ("Try it with Rowan", "Coba pakai Rowan"), ("Photo or 3D model", "Foto atau model 3D"),
+    ("Rowan was made with this tool, from drawings and text.", "Rowan dibuat dengan alat ini, dari gambar dan teks."),
+    ("Make from a photo", "Buat dari foto"), ("Quality", "Kualitas"), ("High", "Tinggi"), ("Fast", "Cepat"),
+    ("Sharpest detail, takes minutes", "Detail paling tajam, hitungan menit"),
+    ("About one to two minutes, less detail", "Sekitar satu sampai dua menit, detail lebih sedikit"),
+    ("The models are not on this Mac yet. Run \"trellis setup\" in the Terminal first.",
+     "Modelnya belum ada di Mac ini. Jalankan \"trellis setup\" di Terminal dulu."),
+    ("Make 3D model", "Buat model 3D"), ("Back to the model", "Kembali ke model"), ("Cancel", "Batal"), ("Stop", "Hentikan"),
+    ("Making the 3D model", "Membuat model 3D"), ("The photo cannot be opened", "Fotonya tidak bisa dibuka"),
+    ("Reading the photo", "Membaca foto"), ("Laying out the structure", "Menyusun struktur"), ("Shaping", "Membentuk"),
+    ("Sharpening the shape", "Menajamkan bentuk"), ("Colouring", "Mewarnai"), ("Decoding", "Membuka hasil"),
+    ("Making the mesh and textures", "Membuat mesh dan tekstur"),
+    ("Generation stopped before it finished", "Pembuatan model berhenti sebelum selesai"),
+    ("Repair", "Rapikan"), ("Animate", "Gerakkan"), ("Export", "Ekspor"),
+    ("one part", "1 bagian"), ("{0} parts", "{0} bagian"), ("texture {0} px", "tekstur {0} px"), ("no texture", "tanpa tekstur"),
+    ("triangles, {0}, {1}", "segitiga, {0}, {1}"),
+    ("{0} triangles are never seen", "{0} segitiga tidak pernah terlihat"), ("Remove", "Buang"),
+    ("{0} holes", "{0} lubang"), ("Close", "Tutup"), ("Broken or flipped faces", "Ada muka rusak atau terbalik"), ("Clean", "Bersihkan"),
+    ("Heavy for games and the web", "Berat untuk game dan web"), ("Lighten", "Ringankan"),
+    ("Closed and watertight, ready to 3D print", "Tertutup rapat, bisa dicetak 3D"),
+    ("A repaired copy has no skeleton. Repair first, then animate.", "Hasil rapikan tidak punya kerangka. Rapikan dulu, baru gerakkan."),
+    ("Polygon count", "Jumlah poligon"), ("Triangles", "Segitiga"), ("Empty keeps it as it is", "Kosong berarti tetap"),
+    ("Levels of detail", "Versi jarak jauh"), ("Each has half the triangles of the one before", "Tiap versi separuh dari sebelumnya"),
+    ("No", "Tidak"), ("Clean up", "Bersihkan"), ("Clean the mesh", "Bersihkan mesh"),
+    ("Weld points, drop broken faces and dust", "Sambung titik, buang muka rusak dan serpihan"),
+    ("Remove parts that are never seen", "Buang bagian yang tidak terlihat"), ("Close small holes", "Tutup lubang kecil"),
+    ("Rebuild as one closed skin", "Bangun ulang jadi kulit tertutup"),
+    ("For 3D printing, the old topology is lost", "Untuk cetak 3D, topologi lama hilang"),
+    ("Coarse", "Kasar"), ("Medium", "Sedang"), ("Fine", "Halus"), ("Smooth", "Haluskan"), ("{0} passes", "{0} kali"),
+    ("Mirror", "Cerminkan"), ("{0} side", "Sisi {0}"), ("Longest side in metres", "Sisi terpanjang dalam meter"),
+    ("Put on the floor", "Taruh di lantai"), ("Texture and output", "Tekstur dan hasil"), ("Normal map", "Normal map"),
+    ("Fine detail stays visible on a light mesh", "Detail halus tetap terlihat di mesh ringan"),
+    ("Ambient occlusion", "Bayangan celah"), ("Soft shade in folds and corners", "Bayangan lembut di lipatan dan sudut"),
+    ("Texture size", "Ukuran tekstur"), ("As the source", "Ikut asli"), ("Format", "Format"),
+    ("Apply", "Terapkan"), ("Repairing", "Merapikan"), ("Check the form", "Periksa isiannya"),
+    ("Triangles must be a whole number", "Jumlah segitiga harus bilangan bulat"),
+    ("The longest side must be a number", "Sisi terpanjang harus berupa angka"),
+    ("Option set", "Pilihan diatur"), ("Press Apply to run it", "Tekan Terapkan untuk menjalankannya"),
+    ("Make it walk", "Buat bisa berjalan"),
+    ("The skeleton is found from the shape: two legs get a walk and an idle, four legs a trot. The texture stays as it is.",
+     "Kerangka dicari dari bentuknya: kaki dua dapat gerakan jalan dan diam, kaki empat dapat derap. Teksturnya tetap."),
+    ("The figure has to stand upright, with space between the legs and between arms and body.",
+     "Modelnya harus berdiri tegak, dengan jarak di antara kaki serta antara lengan dan badan."),
+    ("Find the skeleton", "Cari kerangkanya"), ("Finding the skeleton", "Mencari kerangka"),
+    ("A skeleton needs a GLB. Press Apply under Repair with the format GLB first.",
+     "Kerangka butuh GLB. Tekan Terapkan di Rapikan dengan format GLB dulu."),
+    ("{0} movements", "{0} gerakan"), ("Show the skeleton", "Tampilkan kerangka"), ("Walk", "Jalan"), ("Idle", "Diam"),
+    ("{0} s", "{0} dtk"), ("Play", "Putar"), ("Pause", "Jeda"), ("Time", "Waktu"),
+    ("Files of this version", "File versi ini"), ("Save", "Simpan"), ("Show in Finder", "Tampilkan di Finder"),
+    ("For a game", "Untuk game"),
+    ("One folder: 20,000 triangles with a normal map, two lighter levels, collision hulls and a picture.",
+     "Satu folder: 20.000 segitiga dengan normal map, dua versi lebih ringan, bentuk tabrakan, dan gambar."),
+    ("Make the folder", "Buat foldernya"), ("Packing for a game", "Menyiapkan untuk game"),
+    ("The folder is open in Finder", "Foldernya terbuka di Finder"),
+    ("Left out: {0}. The tool for it is not installed.", "Tidak ikut: {0}. Alatnya belum terpasang."),
+    ("Film", "Film"), ("Six seconds in a studio while the model turns once, as MP4.", "Enam detik di studio sambil model berputar sekali, jadi MP4."),
+    ("Make the film", "Buat filmnya"), ("Making the film", "Membuat film"), ("{0} is not installed", "{0} belum terpasang"),
+    ("About two minutes. You can keep looking at the model.", "Sekitar dua menit. Modelnya tetap bisa dilihat."),
+    ("Saved as {0}", "Disimpan sebagai {0}"), ("The file was not saved", "Filenya gagal disimpan"),
+    ("Open another file", "Buka file lain"), ("Wait for the running job", "Tunggu proses yang sedang berjalan"),
+    ("Cannot open the file yet", "Belum bisa membuka file"), ("File type not supported", "File tidak didukung"),
+    ("Use PNG, JPG, WebP, GLB, OBJ or STL", "Pakai PNG, JPG, WebP, GLB, OBJ, atau STL"),
+    ("Opening {0}", "Membuka {0}"), ("Showing the model", "Menampilkan model"), ("{0} is ready", "{0} siap"),
+    ("{0}: done", "{0}: selesai"), ("Not read: {0}", "Tidak ikut terbaca: {0}"),
+    ("Done in {0} seconds", "Selesai dalam {0} detik"), ("{0} failed", "{0} gagal"),
+    ("the job stopped on an internal error", "proses berhenti karena kesalahan di dalam program"),
+    ("The model is too large to show", "Modelnya terlalu besar untuk ditampilkan"),
+    ("Original", "Asli"), ("Edit {0}", "Edit {0}"), ("With skeleton", "Berkerangka"),
+];
+
+/// The language is one for the whole program, so tests that look at text take turns.
+#[cfg(test)]
+pub fn in_language(id: bool) -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    set(id);
+    turn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every text the window asks for has an Indonesian version, and none is left over.
+    #[test]
+    fn nothing_is_missing_or_left_over() {
+        let code = include_str!("mod.rs");
+        let literal = |s: &str| format!("\"{}\"", s.replace('"', "\\\""));
+        for (en, id) in TEXT {
+            let viewer = include_str!("viewer.rs").contains(&literal(en));
+            assert!(viewer || code.contains(&literal(en)), "left over: {en}");
+            assert!(en.matches('{').count() == id.matches('{').count(), "{en}");
+        }
+        for call in ["t(\"", "fill(\""] {
+            for (at, _) in code.match_indices(call) {
+                if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                let s = &code[at + call.len()..];
+                let s = &s[..s.find("\"").unwrap()];
+                assert!(TEXT.iter().any(|x| x.0 == s), "no Indonesian for: {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_read_well() {
+        let _english = in_language(false);
+        assert_eq!((num(7), num(1234), num(1_234_567)), ("7".into(), "1,234".into(), "1,234,567".into()));
+        assert_eq!((decimal(1.5), decimal(2.0), mb(3_463_932)), ("1.5".into(), "2".into(), "3.5 MB".into()));
+    }
+}

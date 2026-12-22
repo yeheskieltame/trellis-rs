@@ -4,7 +4,7 @@ mod pack;
 mod rig;
 mod run;
 mod setup;
-mod ui;
+mod studio;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -310,12 +310,10 @@ enum Cmd {
     },
     /// Serve the tools over the Model Context Protocol on stdio.
     Mcp,
-    /// Start the local upload and 3D preview interface.
+    /// Open Trellis Studio, the window for people.
     Ui {
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        #[arg(long, default_value_t = 8765)]
-        port: u16,
+        /// Photo or model to open right away.
+        file: Option<PathBuf>,
     },
 }
 
@@ -421,8 +419,8 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
             mcp::serve()?;
             Ok(Value::Null)
         }
-        Cmd::Ui { host, port } => {
-            ui::serve(&host, port)?;
+        Cmd::Ui { file } => {
+            studio::open(file)?;
             Ok(Value::Null)
         }
     }

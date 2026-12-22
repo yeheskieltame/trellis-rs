@@ -21,9 +21,9 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   pictures onto a model), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
   `motion` the walk and BoneDry clips, `write` puts them into a GLB and freezes poses).
 - `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
-  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `ui.rs`
-  (local server of Trellis Studio; the page is `ui/index.html` and `ui/viewer.js`, built into the
-  binary).
+  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `studio/`
+  (Trellis Studio, the window: `mod.rs` state, jobs and pages, `viewer.rs` the wgpu renderer with its WGSL,
+  `widgets.rs` colours and controls, `lang.rs` English to Indonesian; egui and wgpu, no web page).
 - `examples/ranger`: a whole character without an image to 3D model; `build.sh` rebuilds it and is the end to end check of
   `sculpt`, `paint`, `rig` and `film`.
 - `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
@@ -61,6 +61,7 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
 ```sh
 cargo build --release                       # target/release/trellis
 cargo test -p trellis-mesh --release        # mesh unit tests
+cargo test -p trellis-cli studio -- --ignored   # presses through Studio without a screen, pictures in target/studio
 ./target/release/examples/parity_flow       # after: reference/.venv/bin/python parity/ref_flow.py
 scripts/setup.sh                            # fresh machine: MLX, build, link ~/.local/bin/trellis
 ```

@@ -53,6 +53,18 @@ pub struct Model {
     pub materials: Vec<Material>,
     /// Features of the file that were not kept, for example animations.
     pub dropped: Vec<String>,
+    /// Where the vertices of a GLB came from, as loaded.
+    pub placed: Vec<Placed>,
+}
+
+/// One primitive of a GLB in a [`Model`].
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub node: usize,
+    pub mesh: usize,
+    pub primitive: usize,
+    pub world: Mat4,
+    pub first_vertex: usize,
 }
 
 impl Model {
@@ -101,7 +113,7 @@ impl Model {
 
 // ---------------------------------------------------------------------------------------- GLB
 
-pub(crate) type Mat4 = [[f32; 4]; 4]; // columns
+pub type Mat4 = [[f32; 4]; 4]; // columns
 
 pub(crate) const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
@@ -283,7 +295,7 @@ fn load_glb(bytes: &[u8]) -> Result<Model> {
             stack.push((c as usize, world, depth + 1));
         }
         let Some(mi) = node["mesh"].as_u64() else { continue };
-        for prim in doc["meshes"][mi as usize]["primitives"].as_array().into_iter().flatten() {
+        for (pi, prim) in doc["meshes"][mi as usize]["primitives"].as_array().into_iter().flatten().enumerate() {
             let mode = prim["mode"].as_u64().unwrap_or(4);
             if mode != 4 {
                 out.dropped.push(format!("a primitive that is not a triangle list (mode {mode})"));
@@ -293,6 +305,7 @@ fn load_glb(bytes: &[u8]) -> Result<Model> {
             let Some(pos) = attrs["POSITION"].as_u64() else { continue };
             let pos = read_floats::<3>(&doc, bin, pos as usize)?;
             let base = out.mesh.vertices.len() as u32;
+            out.placed.push(Placed { node: i, mesh: mi as usize, primitive: pi, world, first_vertex: base as usize });
             let (c0, c1, c2) = (xyz(world[0]), xyz(world[1]), xyz(world[2]));
             let lin =
                 |v: [f32; 3], m: &[[f32; 3]; 3]| -> [f32; 3] { std::array::from_fn(|k| m[0][k] * v[0] + m[1][k] * v[1] + m[2][k] * v[2]) };

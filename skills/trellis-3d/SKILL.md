@@ -183,7 +183,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 
 - `trellis preview model.glb --reference photo.png` renders any model to a PNG contact sheet;
   `--wireframe` shows the polygons.
-- `trellis ui` opens Trellis Studio, a local web page for people: generate, inspect, edit, compare.
+- `trellis ui [file]` opens Trellis Studio, a Mac window for people: generate, repair, animate, export. It blocks until the window is closed, so do not start it to do work yourself.
 - `trellis export raw.trlvox -o model.glb --faces 300000 --texture-size 2048` re-exports.
 
 ## MCP

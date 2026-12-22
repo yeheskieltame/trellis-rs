@@ -69,11 +69,19 @@ Jolteon (below); without them the rest is still made. `trellis edit --help` list
 ## Studio
 
 ```sh
-trellis ui        # http://127.0.0.1:8765
+trellis ui              # opens the window
+trellis ui chair.glb    # with a model or a photo
 ```
 
-Drop a photo to generate a model, or drop a GLB, OBJ or STL to work on it. The page shows what is
-wrong with the mesh, offers the fix, keeps every version side by side and gives you the files.
+![Trellis Studio with a walking figure and its skeleton](docs/img/studio.jpg)
+
+A native Mac window, all Rust: egui for the controls, wgpu for the model. No browser, no server, no
+JavaScript. Drop a photo to make a model, or drop a GLB, OBJ or STL to work on it.
+
+- **Repair:** shows what is wrong with the mesh and offers the fix. Every version stays, with its picture.
+- **Animate:** finds the skeleton, plays the walk, lets you drag through time and see the bones.
+- **Export:** the files, a folder for a game, or a film as MP4.
+
 English and Bahasa Indonesia.
 
 ## How good is it

@@ -22,6 +22,14 @@ image.workspace = true
 dirs.workspace = true
 ureq = "2"
 base64 = "0.22"
+rayon.workspace = true
+bytemuck.workspace = true
+# Trellis Studio
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "wgpu"] }
+rfd = { version = "0.18", default-features = false }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
 
 [lints]
 workspace = true

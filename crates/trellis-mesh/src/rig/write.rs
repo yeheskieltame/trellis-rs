@@ -112,8 +112,8 @@ pub fn clip_names(file: &File) -> Vec<(String, f32)> {
         .collect()
 }
 
-/// The same file with its meshes frozen at `time` of a clip, without skeleton and clips.
-pub fn posed(file: &File, clip: usize, time: f32) -> Result<File> {
+/// The nodes at `time` of a clip and where each stands in the world.
+pub(super) fn frame(file: &File, clip: usize, time: f32) -> Result<(Vec<Value>, Vec<Mat4>)> {
     let mut nodes = file.doc["nodes"].as_array().cloned().unwrap_or_default();
     let anim = &file.doc["animations"][clip];
     for c in anim["channels"].as_array().context("no such clip")? {
@@ -158,6 +158,12 @@ pub fn posed(file: &File, clip: usize, time: f32) -> Result<File> {
             m
         })
         .collect();
+    Ok((nodes, world))
+}
+
+/// The same file with its meshes frozen at `time` of a clip, without skeleton and clips.
+pub fn posed(file: &File, clip: usize, time: f32) -> Result<File> {
+    let (mut nodes, world) = frame(file, clip, time)?;
     let mut out = File { doc: file.doc.clone(), bin: file.bin.clone() };
     for (node, _) in file.placed_meshes()? {
         let Some(skin) = nodes[node]["skin"].as_u64() else { continue };
