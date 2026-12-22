@@ -15,6 +15,8 @@ The mesh crate (`crates/trellis-mesh`) has no GPU code and builds on Linux too.
 
 ## Before you open a pull request
 
+CI uses the newest stable Rust, whose clippy knows more lints than older ones: run `rustup update` first.
+
 ```sh
 cargo fmt --all
 cargo clippy --workspace --release
