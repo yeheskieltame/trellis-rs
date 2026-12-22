@@ -7,9 +7,9 @@ visible surface is measured. Everything lands in `out/bench`.
 
 | Model | Objects | Mean distance | Within 1% | Within 2% | Normals |
 |---|---|---|---|---|---|
-| TRELLIS.2 512 | 8 | 0.95% | 68.5 | 86.5 | 0.839 |
-| Hunyuan3D 2.0, 50 steps | 8 | 1.44% | 52.6 | 75.6 | 0.820 |
-| Hunyuan3D 2.0 turbo, 5 steps | 8 | 1.59% | 48.9 | 73.1 | 0.814 |
+| TRELLIS.2 512 | 8 | 0.95% | 68.8 | 86.6 | 0.839 |
+| Hunyuan3D 2.0, 50 steps | 8 | 1.44% | 52.6 | 75.8 | 0.820 |
+| Hunyuan3D 2.0 turbo, 5 steps | 8 | 1.58% | 49.0 | 73.3 | 0.814 |
 
 Distances are a share of the longest side. Measured 2026-12-21, one seed (42). Not finished: TRELLIS.2 1024
 (1 of 8), Pixal3D, Hunyuan3D 2.1.

@@ -21,19 +21,73 @@ so you get the same models without Python, CUDA or a cloud account.
 
 ## Quick start
 
-You need an Apple Silicon Mac (macOS 14 or newer), [Rust](https://rustup.rs) and CMake
-(`brew install cmake`). No Python.
+You need a Mac with Apple Silicon (M1 or newer), macOS 14 or newer, 16 GB of memory and about 25 GB of
+free disk. No Python. An agent can do all of this for you, see [Use it from an agent](#use-it-from-an-agent).
+
+**1. Tools to build with** (skip what you have)
+
+```sh
+xcode-select --install                                            # Apple's compiler and git
+curl --proto '=https' -sSf https://sh.rustup.rs | sh              # Rust, from rustup.rs
+brew install cmake                                                # CMake, with Homebrew from brew.sh
+```
+
+**2. Build and install.** A few minutes the first time.
 
 ```sh
 git clone https://github.com/yeheskieltame/trellis-rs && cd trellis-rs
-cargo xtask setup                 # downloads MLX, builds, links ~/.local/bin/trellis
-trellis setup                     # downloads the models into the Hugging Face cache (~15 GB, once)
+cargo xtask setup
+```
+
+This downloads MLX, builds, and links `trellis` into `~/.local/bin`. If your shell does not look there yet,
+it prints the one line that fixes it. Keep the folder: the command lives in it.
+
+**3. Try it.** Repairing, sculpting, painting and playing a model need no download:
+
+```sh
+trellis ui examples/ranger/ranger.glb
+```
+
+**4. For photos, get the models** (about 15 GB, once). One of them, DINOv3 by Meta, wants your consent:
+
+1. Sign in at Hugging Face and accept the license on
+   [facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m).
+2. Make a token with read access at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
+3. Log in with it, then download:
+
+```sh
+brew install hf && hf auth login
+trellis setup
 trellis generate photo.png -o chair.glb
 ```
 
-`trellis doctor` tells you what is missing. One model, DINOv3, is gated: accept its license at
-[huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m)
-and run `hf auth login` (or set `HF_TOKEN`) before `trellis setup`.
+`trellis doctor` tells you at any time what is ready and what is missing.
+
+| Goal | Command |
+|---|---|
+| A window with everything in it | `trellis ui` |
+| A 3D model from a photo | `trellis generate photo.png -o chair.glb` |
+| Find out what is wrong with a model | `trellis inspect chair.glb` |
+| Fewer polygons, repairs | `trellis edit chair.glb --faces 20000 --normal-map` |
+| A file for a 3D printer, 10 cm | `trellis edit chair.glb --remesh 256 --size 0.1 --ground -o chair.stl` |
+| A folder for Unity, Unreal, Godot or Roblox | `trellis pack chair.glb` |
+| Make a figure walk | `trellis rig figure.glb` |
+| A film of it | `trellis film figure.rigged.glb -o figure.mp4` |
+
+`trellis <command> --help` lists every option.
+
+### When something goes wrong
+
+| You see | Do this |
+|---|---|
+| `command not found: trellis` | Add `~/.local/bin` to your PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`, then open a new terminal |
+| `auth_required` | Accept the DINOv3 license and log in (step 4) with the same account |
+| `models_missing` | Run `trellis setup`. It continues with what is missing |
+| `out_of_memory`, or it gets very slow | Close other heavy apps, or use `--pipeline 512` |
+| Hulls, render, idle or film are missing | Install the [companion tools](#finish-the-asset-with-the-wrong-nebula-tools). Everything else works without them |
+
+**Update:** `git pull && cargo xtask setup` in the folder. **Remove:** delete the folder, `~/.local/bin/trellis`,
+`~/Library/Caches/trellis-ui`, and the models `TRELLIS`, `dinov3` and `BiRefNet` in `~/.cache/huggingface/hub`.
 
 ## Generate
 
@@ -95,9 +149,9 @@ the real object and measured. Lower distance is better.
 
 | Model | Mean distance | Within 1% | Within 2% |
 |---|---|---|---|
-| TRELLIS.2 512 (this port) | **0.95%** | **68.5%** | **86.5%** |
-| Hunyuan3D 2.0, 50 steps | 1.44% | 52.6% | 75.6% |
-| Hunyuan3D 2.0 turbo | 1.59% | 48.9% | 73.1% |
+| TRELLIS.2 512 (this port) | **0.95%** | **68.8%** | **86.6%** |
+| Hunyuan3D 2.0, 50 steps | 1.44% | 52.6% | 75.8% |
+| Hunyuan3D 2.0 turbo | 1.58% | 49.0% | 73.3% |
 
 ![Photo, real shape, TRELLIS.2 and Hunyuan3D 2.0 for four of the objects](docs/img/bench.jpg)
 
@@ -129,7 +183,9 @@ TRELLIS.2, next to this one, is still to come.
 
 `trellis` makes the model and keeps its texture. Four small Rust tools from
 [wrong-nebula](https://github.com/wrong-nebula) take it further, each from the command line or as an
-MCP server, so an agent can drive the whole chain. `trellis doctor` shows which ones are installed.
+MCP server, so an agent can drive the whole chain. They are optional. Each repo says how to build it; put the
+program into `~/.local/bin`. The film also needs `brew install ffmpeg`. `trellis doctor --json` shows under
+`companions` which ones it found.
 
 | Step | Tool | Command |
 |---|---|---|
@@ -150,13 +206,28 @@ Jolteon. Hullyeah 0.4.0 drops textures when it writes a file; the fix is in
 
 ## Use it from an agent
 
+**Let the agent install it.** Paste this into Claude Code, Codex or any agent with a shell:
+
+> Read all of https://raw.githubusercontent.com/yeheskieltame/trellis-rs/main/skills/trellis-3d/SKILL.md
+> and set up trellis on this Mac for me.
+
+**Already installed?** Give the agent the skill, the MCP server, or both. Run this in the repo folder:
+
 ```sh
-claude mcp add trellis -- trellis mcp
-trellis generate photo.png --json          # JSON lines: progress, then one result or error
+# Claude Code
+mkdir -p ~/.claude/skills && ln -s "$PWD/skills/trellis-3d" ~/.claude/skills/
+claude mcp add --scope user trellis -- ~/.local/bin/trellis mcp
+
+# Codex
+mkdir -p ~/.codex/skills && ln -s "$PWD/skills/trellis-3d" ~/.codex/skills/
+codex mcp add trellis -- ~/.local/bin/trellis mcp
 ```
 
-The skill file [`skills/trellis-3d/SKILL.md`](skills/trellis-3d/SKILL.md) is the full contract: commands,
-JSON fields, error codes, MCP tools and setup for Claude Code, Codex and OpenCode.
+Then ask in your own words: "Make a 3D model from photo.png, 20,000 triangles, ready for a game."
+
+Other MCP clients: command `trellis`, argument `mcp`, with the full path if the app starts from the Dock.
+Without skill or MCP an agent can run `trellis guide`, which prints the same guide. Every command takes
+`--json` and has fixed error codes and exit codes.
 
 ## How it is built
 

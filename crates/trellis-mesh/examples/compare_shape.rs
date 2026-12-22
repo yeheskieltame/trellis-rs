@@ -218,17 +218,10 @@ fn score(truth: &Shape, made: &Shape, sim: &Sim) -> serde_json::Value {
     })
 }
 
-/// Writes the shape moved by `sim` as Z-up STL (glTF x, -z, y), for renderers that read Z up.
+/// Writes the shape moved by `sim` as STL. One unit becomes one millimetre: the camera of the pictures
+/// (`cargo xtask bench pictures`) stands a few units away.
 fn write_fitted(shape: &Shape, sim: &Sim, out: &Path) {
-    let vertices = shape
-        .mesh
-        .vertices
-        .iter()
-        .map(|&p| {
-            let q = sim.apply(p);
-            [q[0], -q[2], q[1]]
-        })
-        .collect();
+    let vertices = shape.mesh.vertices.iter().map(|&p| sim.apply(p).map(|x| x / 1000.0)).collect();
     trellis_mesh::model::write_stl(&Mesh::new(vertices, shape.mesh.faces.clone()), out).unwrap();
 }
 

@@ -85,6 +85,13 @@ pub fn pack(p: &PackJob) -> Result<Value> {
     if p.preview {
         files.push(json!({ "role": "preview", "path": edited["preview"] }));
     }
+    // The edit works on the resting shape. The moving model goes along as it is, so nothing is lost.
+    let moves = |what: &Value| matches!(what.as_str(), Some("animations" | "skeleton and skin weights"));
+    if edited["not_supported"].as_array().is_some_and(|a| a.iter().any(moves)) {
+        let animated = dir.join(format!("{stem}.animated.glb"));
+        let bytes = std::fs::copy(&p.input, &animated).with_context(|| format!("writing {}", animated.display()))?;
+        files.push(json!({ "role": "animated", "path": absolute(&animated), "faces": edited["before"]["faces"], "bytes": bytes }));
+    }
     let mut skipped = Vec::new();
     let mut step = |name: &str, wanted: bool, make: &dyn Fn() -> Result<Value>| {
         if !wanted {
@@ -108,12 +115,13 @@ pub fn pack(p: &PackJob) -> Result<Value> {
             f
         })
         .collect();
-    let about = json!({ "name": stem, "units": "m", "up": "y", "files": local, "mesh": edited["after"], "skipped": skipped });
+    let about = json!({ "name": stem, "units": "m", "up": "y", "files": local, "mesh": edited["after"], "skipped": skipped, "not_supported": edited["not_supported"] });
     std::fs::write(&manifest, serde_json::to_string_pretty(&about)?)?;
     Ok(json!({
         "type": "result", "ok": true,
         "output": absolute(&model), "folder": absolute(&dir), "manifest": absolute(&manifest), "preview": edited["preview"],
         "before": edited["before"], "after": edited["after"], "files": files, "skipped": skipped, "steps": edited["steps"],
+        "not_supported": edited["not_supported"],
         "timings_s": { "total": (t0.elapsed().as_secs_f32() * 10.0).round() / 10.0 },
     }))
 }
@@ -239,7 +247,7 @@ fn only_hulls(glb: &[u8], name: &str) -> Result<(Vec<u8>, usize, u64)> {
 fn render(model: &Path, out: &Path) -> Result<Value> {
     // An older picture must not pass for this one.
     let _ = std::fs::remove_file(out);
-    let look = "--mode pt --spp 128 --res 1200x900 --fill 0.95 --env studio_3point --no-strict --out";
+    let look = "--backend cpu --mode pt --spp 128 --res 1200x900 --fill 0.95 --env studio_3point --no-strict --out";
     let mut args = vec!["render".as_ref(), model.as_os_str()];
     args.extend(look.split(' ').map(std::ffi::OsStr::new));
     args.push(out.as_os_str());

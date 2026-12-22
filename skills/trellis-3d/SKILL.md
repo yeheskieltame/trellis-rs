@@ -9,7 +9,42 @@ description: Turn one image of an object into a textured PBR 3D model (.glb) loc
 PBR `.glb` out (base colour, metallic, roughness, alpha), plus a preview PNG you can look at.
 Same weights and same results as the original PyTorch release.
 
-## Before the first run
+## Which command
+
+| The user wants | Do |
+|---|---|
+| a 3D model from a photo or picture | `generate`, look at the preview, then `pack` or `edit` if it is for a game or for printing |
+| a model for a game engine | `pack model.glb` |
+| a walking figure for a game | `edit --faces 15000 --normal-map`, then `rig`, then `pack` the rigged file: the walk is in `<name>.animated.glb` |
+| to know what is wrong with a model | `inspect`, then `edit` with the options it advises |
+| fewer polygons | `edit --faces N --normal-map` |
+| LODs, another size or format | `edit` |
+| to print it | `edit --remesh 256 --ground --size 0.1 -o print.stl` for 10 cm, check `after.watertight` and `after.parts` |
+| a figure that walks | `inspect` says whether it already does (`skeleton`, `clips`). If not: `rig`. Repair with `edit` first, never after (it drops the skeleton) |
+| a video | `rig`, then `film` |
+| a character without `generate` | `sculpt` and Sculta for the shape, `paint`, `rig`, `film` |
+| to work by hand | tell them to run `trellis ui` |
+
+Only `generate` needs the 15 GB of models and the GPU. Everything else runs right after the install.
+Read the last JSON line, and look at the preview picture before you say it is done. When a detail matters (hems,
+cuffs, hands), look closer: `trellis preview model.glb --size 1100`.
+
+## Install, when `trellis` is not there
+
+Check `command -v trellis` and `~/.local/bin/trellis` first. Needs an Apple Silicon Mac, macOS 14 or newer,
+16 GB of memory and about 25 GB of free disk. Ask the user where to put the folder: it has to stay there.
+
+```sh
+xcode-select -p; cargo --version; cmake --version     # missing: xcode-select --install, rustup.rs, brew install cmake
+git clone https://github.com/yeheskieltame/trellis-rs && cd trellis-rs
+cargo xtask setup                                     # a few minutes: run it in the background
+~/.local/bin/trellis inspect examples/ranger/ranger.glb --json      # proof that it works, no models needed
+```
+
+If `~/.local/bin` is not on the PATH, call it by its full path and offer to add it to `~/.zshrc`. Ask before you
+install Rust, CMake or Homebrew, and before the 15 GB download below. To update: `git pull && cargo xtask setup`.
+
+## Before the first `generate`
 
 ```sh
 trellis doctor --json      # "ready": which pipelines can run; "files": what is missing
@@ -83,15 +118,20 @@ and duplicate faces, dust, winding) always runs unless `--no-clean`.
 |---|---|
 | `--faces N` | at most N triangles; the look is baked onto the new mesh |
 | `--normal-map`, `--ao` | bake surface detail, ambient occlusion |
-| `--remove-hidden` | drop triangles never visible from outside (opens the surface; not for printing) |
+| `--remove-hidden` | drop triangles never visible from outside. Opens the surface: not for printing, and not for a figure that will move |
 | `--lods N` | N more files `_lod1`, `_lod2`..., each half the triangles and half the texture size |
 | `--fill-holes 0.1` | close holes up to this share of the model's size |
 | `--remesh 64..1024` | rebuild as one closed, watertight skin; use for printing and broken meshes |
+| `--keep-parts N`, `--min-part S` | keep the N largest separate parts (counted after a remesh); drop parts below this share of the surface |
 | `--smooth N`, `--mirror x` | smoothing passes; copy one half onto the other (`-x` keeps the other side) |
 | `--size M`, `--ground` | longest side in metres; origin at the centre of the base |
+| `-o x.stl` | written for slicers: millimetres, Z up (and read that way). GLB and OBJ are metres, Y up |
 | `--texture-size N`, `--smooth-angle D` | texture pixels; shade edges sharper than D degrees hard |
 
 Animations, skins and morph targets are not kept; the result lists them under `not_supported`.
+`pack` works on the resting shape too, always removes hidden triangles, and puts the untouched moving file next to it
+(role `animated`). Its result holds `folder`, `manifest` (`asset.json`), `files` (each with a `role`: `model`, `lod`,
+`animated`, `collision`, `render`, `preview`) and `skipped`. The render runs on the CPU.
 The edit result holds `output`, `files` (with LODs), `before`, `after` (check `after.watertight`
 for printing), `steps` and `preview`.
 
@@ -124,7 +164,8 @@ background, the same height in all of them), plus the head up close. Measure wid
 
 - One of `ball` (centre; `size` = radii, `turn` = degrees around X, Y, Z), `path` (`[x, y, z, radius]` points, smoothed; `flat:
   [share, x, y, z]` squeezes it) or `locks` (hair: `[around, down, turn, reach, radius, lift]`, degrees, on an ellipsoid).
-- `blend` is the width of the soft seam to what stands before it, `cut` takes away, `mirror` adds the copy at -x. Order matters.
+- `blend` is the width of the soft seam to what stands before it (default 0, a hard crease), `cut` takes away, `mirror` adds the copy at -x (two eyes are one entry). Order matters.
+- All `parts` end up in one file, each with its own colour.
 - `cell` is the smallest detail, `faces` the triangle budget. The part's name becomes its material name, which `paint` uses.
 
 `paint` input: paths are relative to the JSON file.
@@ -143,7 +184,7 @@ background, the same height in all of them), plus the head up close. Measure wid
   where one material has many colours (eyes, a face with brows).
 - Optional: `smooth_angle` (40), `relief` (1; strength of the normal map made from the pictures, 0 for none).
 
-`rig`: upright figure, two or four legs apart from each other, arms away from the body. A long coat or skirt that hides the crotch puts the
+`rig`: a model without a skeleton (it refuses one that has bones), an upright figure, two or four legs apart from each other, arms away from the body. A long coat or skirt that hides the crotch puts the
 hips too low; check the preview. `travel` is how many metres to move the figure per loop. Without BoneDry the walk of people still
 works; the idle and the trot of animals are listed in `skipped`.
 
@@ -181,6 +222,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 
 ## Other commands
 
+- `trellis guide` prints this file.
 - `trellis preview model.glb --reference photo.png` renders any model to a PNG contact sheet;
   `--wireframe` shows the polygons.
 - `trellis ui [file]` opens Trellis Studio, a Mac window for people: generate, repair, animate, export. It blocks until the window is closed, so do not start it to do work yourself.
@@ -189,13 +231,14 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 ## MCP
 
 `trellis mcp` serves the same features over the Model Context Protocol (stdio). Tools:
-`check_setup`, `download_models`, `generate_3d` (returns a job id), `get_job` (waits up to 55 s
+`read_guide` (this file), `check_setup`, `download_models`, `generate_3d` (returns a job id), `get_job` (waits up to 55 s
 per call, returns the preview image when done), `list_jobs`, `export_glb`, `preview_glb`,
 `inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `rig_model`, `film_model`, `sculpt_model`, `paint_model`, `edit_model` (same options as `trellis edit`, with underscores; waits for the
 result by default).
 
-- Claude Code: `claude mcp add trellis -- trellis mcp`
-- Codex (`~/.codex/config.toml`): `[mcp_servers.trellis]` with `command = "trellis"`, `args = ["mcp"]`
+- Claude Code: `claude mcp add --scope user trellis -- ~/.local/bin/trellis mcp`
+- Codex: `codex mcp add trellis -- ~/.local/bin/trellis mcp`
 - OpenCode (`opencode.json`): `"mcp": { "trellis": { "type": "local", "command": ["trellis", "mcp"] } }`
 
+Apps started from the Dock do not know `~/.local/bin`: give them the full path of `trellis`.
 Pass absolute paths to MCP tools; the server's working directory may differ from yours.

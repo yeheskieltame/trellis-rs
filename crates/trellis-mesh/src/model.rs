@@ -1,5 +1,6 @@
 //! Textured models from disk: reads GLB, OBJ and STL into one flattened triangle mesh, writes OBJ
-//! and STL (GLB is written by [`crate::glb`]). Everything here is Y-up, as glTF is.
+//! and STL (GLB is written by [`crate::glb`]). Everything here is Y-up in metres, as
+//! glTF is; STL files are Z-up in millimetres, as slicers read them, and are converted on the way.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -53,6 +54,10 @@ pub struct Model {
     pub materials: Vec<Material>,
     /// Features of the file that were not kept, for example animations.
     pub dropped: Vec<String>,
+    /// The file has a skeleton.
+    pub skinned: bool,
+    /// Names of the animations in the file.
+    pub clips: Vec<String>,
     /// Where the vertices of a GLB came from, as loaded.
     pub placed: Vec<Placed>,
 }
@@ -280,6 +285,10 @@ fn load_glb(bytes: &[u8]) -> Result<Model> {
         }
     }
 
+    out.skinned = doc["skins"].as_array().is_some_and(|a| !a.is_empty());
+    let clips = doc["animations"].as_array().into_iter().flatten().enumerate();
+    out.clips = clips.map(|(i, a)| a["name"].as_str().map_or(format!("animation {i}"), String::from)).collect();
+
     // Walk the default scene; each node is placed with its world matrix.
     let nodes = doc["nodes"].as_array().cloned().unwrap_or_default();
     let mut stack: Vec<(usize, Mat4, usize)> = doc["scenes"][doc["scene"].as_u64().unwrap_or(0) as usize]["nodes"]
@@ -491,6 +500,9 @@ fn load_obj(text: &str, dir: &Path) -> Result<Model> {
 
 // ---------------------------------------------------------------------------------------- STL
 
+/// An STL says nothing about its unit; printing software takes millimetres.
+const STL_UNITS: f32 = 1000.0;
+
 fn load_stl(bytes: &[u8]) -> Result<Model> {
     let mut v: Vec<[f32; 3]> = Vec::new();
     let count = bytes.get(80..84).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
@@ -510,6 +522,7 @@ fn load_stl(bytes: &[u8]) -> Result<Model> {
             }
         }
     }
+    v.iter_mut().for_each(|p| *p = [p[0] / STL_UNITS, p[2] / STL_UNITS, -p[1] / STL_UNITS]);
     let faces = (0..v.len() as u32 / 3).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
     Ok(Model::from_mesh(Mesh::new(v, faces)))
 }
@@ -518,7 +531,7 @@ pub fn write_stl(mesh: &Mesh, path: &Path) -> Result<()> {
     let mut out = vec![0u8; 80];
     out.extend((mesh.faces.len() as u32).to_le_bytes());
     for f in &mesh.faces {
-        let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+        let [a, b, c] = f.map(|i| mesh.vertices[i as usize]).map(|p| [p[0] * STL_UNITS, -p[2] * STL_UNITS, p[1] * STL_UNITS]);
         let n = cross(crate::mesh::sub(b, a), crate::mesh::sub(c, a));
         let n = scale(n, 1.0 / norm(n).max(1e-30));
         for x in [n, a, b, c].iter().flatten() {
@@ -549,9 +562,14 @@ mod tests {
         let p = std::env::temp_dir().join(format!("trellis-stl-{}.stl", std::process::id()));
         write_stl(&m, &p).unwrap();
         let back = Model::load(&p).unwrap();
+        let raw = std::fs::read(&p).unwrap();
         std::fs::remove_file(&p).unwrap();
         assert_eq!(back.mesh.faces.len(), m.faces.len());
-        assert_eq!(back.mesh.vertices[4], m.vertices[m.faces[1][1] as usize]);
+        let want = m.vertices[m.faces[1][1] as usize];
+        assert!((0..3).all(|k| (back.mesh.vertices[4][k] - want[k]).abs() < 1e-6));
+        // Second triangle, second corner, Z: the height in millimetres.
+        let z = f32::from_le_bytes(raw[84 + 50 + 12 + 12 + 8..][..4].try_into().unwrap());
+        assert!((z - 1000.0 * want[1]).abs() < 1e-3);
     }
 
     #[test]

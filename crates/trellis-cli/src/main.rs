@@ -20,7 +20,8 @@ Agents: pass --json for machine-readable output. stdout then carries one JSON
 object per line (progress events, then a final {\"type\":\"result\"} or
 {\"type\":\"error\"} line); logs go to stderr. Exit codes: 0 ok, 1 internal,
 2 usage, 3 models missing or license not accepted (see `hint`), 4 invalid input,
-5 out of memory. `trellis mcp` serves the same tools over MCP (stdio).";
+5 out of memory. `trellis guide` prints the full guide: which command for which
+job, JSON formats, results. `trellis mcp` serves the same tools over MCP (stdio).";
 
 #[derive(Parser)]
 #[command(name = "trellis", version, about = "Make 3D assets from images with TRELLIS.2, then clean up and optimise them, on Apple Silicon", after_help = AFTER_HELP)]
@@ -88,7 +89,7 @@ struct EditArgs {
     /// Texture size in pixels (default: as the source, 2048 if it has none).
     #[arg(long)]
     texture_size: Option<u32>,
-    /// Remove polygons that can never be seen from outside.
+    /// Remove polygons that can never be seen from outside. Not for printing or a figure that will move.
     #[arg(long)]
     remove_hidden: bool,
     /// Close holes with a perimeter up to this share of the model's size, e.g. 0.1.
@@ -192,7 +193,7 @@ enum Cmd {
     /// smoothing, remesh, mirror, size. Textures are baked onto the new mesh. Takes seconds.
     Edit {
         input: PathBuf,
-        /// Output .glb, .obj or .stl (default: <input>.edit.glb).
+        /// Output .glb, .obj or .stl (default: <input>.edit.glb). STL is millimetres and Z up, for slicers.
         #[arg(short, long)]
         output: Option<PathBuf>,
         #[command(flatten)]
@@ -263,7 +264,7 @@ enum Cmd {
         look: f32,
     },
     /// Build organic shapes (heads, hands, hair) from a JSON description: balls and paths that melt into
-    /// one closed surface. Format: skills/trellis-3d/SKILL.md.
+    /// one closed surface. Format: `trellis guide`.
     Sculpt {
         input: PathBuf,
         /// Output .glb (default: <input>.glb).
@@ -273,7 +274,7 @@ enum Cmd {
         no_preview: bool,
     },
     /// Colour a model from pictures of its front, sides and back: base colour, roughness and normal map.
-    /// The plan is JSON. Format: skills/trellis-3d/SKILL.md.
+    /// The plan is JSON. Format: `trellis guide`.
     Paint {
         plan: PathBuf,
         /// Output .glb (default: <plan>.glb).
@@ -310,6 +311,8 @@ enum Cmd {
     },
     /// Serve the tools over the Model Context Protocol on stdio.
     Mcp,
+    /// Print the full guide for agents: which command for which job, JSON formats, errors.
+    Guide,
     /// Open Trellis Studio, the window for people.
     Ui {
         /// Photo or model to open right away.
@@ -417,6 +420,11 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
         Cmd::Setup { pipeline } => setup_models(pipeline, out),
         Cmd::Mcp => {
             mcp::serve()?;
+            Ok(Value::Null)
+        }
+        Cmd::Guide => {
+            // Not `print!`: a reader like `head` may close early.
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), mcp::GUIDE.as_bytes());
             Ok(Value::Null)
         }
         Cmd::Ui { file } => {

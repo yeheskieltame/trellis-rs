@@ -23,6 +23,9 @@ use crate::setup;
 
 const MAX_WAIT_S: u64 = 55;
 
+/// The whole contract for agents, the same text as the skill.
+pub const GUIDE: &str = include_str!("../../../skills/trellis-3d/SKILL.md");
+
 const INSTRUCTIONS: &str = "\
 TRELLIS.2 image-to-3D on this Mac. Turn one image (photo or render of a single object; any background) \
 into a textured PBR .glb. Workflow: call check_setup once; if models are missing call download_models \
@@ -35,7 +38,8 @@ reduces polygons, bakes normal maps, makes levels of detail, remeshes, smooths, 
 pack_model does the whole finish for a game in one call: light model with normal map, levels of detail, \
 collision hulls and a beauty render in one folder. rig_model gives a standing figure a skeleton, weights and a \
 walk, film_model makes a video of it. Without a photo a character can be built from text: sculpt_model turns a \
-JSON list of soft shapes into heads, hands and hair, paint_model colours models from drawn views.";
+JSON list of soft shapes into heads, hands and hair, paint_model colours models from drawn views. \
+read_guide returns the full guide: which tool for which job, JSON formats of sculpt_model and paint_model, errors.";
 
 #[derive(Clone)]
 enum Work {
@@ -180,19 +184,19 @@ fn schema_edit() -> Value {
         "type": "object",
         "properties": {
             "input": { "type": "string", "description": "Absolute path of the model (.glb, .obj, .stl)." },
-            "output": { "type": "string", "description": "Absolute path to write: .glb, .obj or .stl (default: <input>.edit.glb)." },
+            "output": { "type": "string", "description": "Absolute path to write: .glb, .obj or .stl (default: <input>.edit.glb). STL is written for slicers: millimetres, Z up." },
             "faces": { "type": "integer", "description": "Target triangle count." },
             "lods": { "type": "integer", "default": 0, "description": "Extra files <output>_lod1, _lod2, ... with half the triangles each." },
             "normal_map": { "type": "boolean", "default": false, "description": "Bake the source's detail into a normal map, so a light mesh keeps its look." },
             "occlusion": { "type": "boolean", "default": false, "description": "Bake ambient occlusion." },
             "texture_size": { "type": "integer", "description": "Default: as the source." },
-            "remove_hidden": { "type": "boolean", "default": false, "description": "Remove polygons that can never be seen from outside." },
+            "remove_hidden": { "type": "boolean", "default": false, "description": "Remove polygons that can never be seen from outside. Opens the surface: not for printing or a figure that will move." },
             "fill_holes": { "type": "number", "description": "Close holes with a perimeter up to this share of the model's size, e.g. 0.1." },
             "remesh": { "type": "integer", "enum": [32, 64, 128, 256, 512, 1024], "description": "Rebuild as one closed skin on a grid of this many cells." },
             "smooth": { "type": "integer", "default": 0, "description": "Smoothing passes." },
             "mirror": { "type": "string", "enum": ["x", "y", "z", "-x", "-y", "-z"], "description": "Mirror the half on this side onto the other. Y is up." },
             "smooth_angle": { "type": "number", "default": 180, "description": "Edges sharper than this many degrees are shaded hard." },
-            "keep_parts": { "type": "integer", "description": "Keep only the N largest separate parts." },
+            "keep_parts": { "type": "integer", "description": "Keep only the N largest separate parts, counted after a remesh." },
             "min_part": { "type": "number", "default": 0.0001, "description": "Parts with less than this share of the surface are removed." },
             "size": { "type": "number", "description": "Scale so the longest side has this length in metres." },
             "ground": { "type": "boolean", "default": false, "description": "Move the origin to the centre of the base." },
@@ -285,7 +289,7 @@ fn tools() -> Value {
         },
         {
             "name": "inspect_model",
-            "description": "Measure a .glb, .obj or .stl: triangles, parts, holes, non-manifold, broken and never-visible faces, UV use, size, and advice on what to fix with which edit_model option.",
+            "description": "Measure a .glb, .obj or .stl: triangles, parts, holes, non-manifold, broken and never-visible faces, UV use, size, skeleton and clips, and advice on what to fix with which edit_model option.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "input": { "type": "string", "description": "Absolute path of the model." } },
@@ -299,7 +303,7 @@ fn tools() -> Value {
         },
         {
             "name": "pack_model",
-            "description": "Turn any .glb, .obj or .stl into a folder a game can use: cleaned model with normal map, levels of detail, UCX_ collision hulls, beauty render and asset.json. Steps whose tool is missing are listed in `skipped`. Returns a job id; usually finishes within the default wait.",
+            "description": "Turn any .glb, .obj or .stl into a folder a game can use: cleaned model with normal map, levels of detail, UCX_ collision hulls, beauty render and asset.json. A rigged .glb is also copied in unchanged as <name>.animated.glb, because the cleaned model has no skeleton. Steps whose tool is missing are listed in `skipped`. Returns a job id; usually finishes within the default wait.",
             "inputSchema": schema_pack(),
         },
         {
@@ -331,13 +335,18 @@ fn tools() -> Value {
         },
         {
             "name": "sculpt_model",
-            "description": "Build organic shapes from a JSON file: balls and paths that melt into closed surfaces, one part per material. The format is in the trellis-3d skill.",
+            "description": "Build organic shapes from a JSON file: balls and paths that melt into closed surfaces, one part per material. Call read_guide for the format.",
             "inputSchema": plan("Absolute path of the .json that describes the shapes.")
         },
         {
             "name": "paint_model",
-            "description": "Colour models from pictures of their front, sides and back, as a JSON file describes: base colour, roughness and normal map. The format is in the trellis-3d skill.",
+            "description": "Colour models from pictures of their front, sides and back, as a JSON file describes: base colour, roughness and normal map. Call read_guide for the format.",
             "inputSchema": plan("Absolute path of the .json with models, pictures and textures.")
+        },
+        {
+            "name": "read_guide",
+            "description": "The full guide to these tools (Markdown): which one for which job, the JSON formats of sculpt_model and paint_model, results, errors, and the companion tools.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "check_setup",
@@ -521,6 +530,7 @@ impl Server {
                 list.sort_by_key(|j| j.created);
                 Ok(text_result(&json!({ "jobs": list.iter().map(|j| j.to_json()).collect::<Vec<_>>() }), false))
             }
+            "read_guide" => Ok(json!({ "content": [{ "type": "text", "text": GUIDE }], "isError": false })),
             "check_setup" => Ok(text_result(&setup::doctor(), false)),
             "preview_glb" => {
                 let glb = args["glb"].as_str().context("glb is required")?;

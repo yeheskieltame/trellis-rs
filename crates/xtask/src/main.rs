@@ -119,6 +119,9 @@ fn fetch_mlx(dist: &Path) -> Result<()> {
 
 fn setup() -> Result<()> {
     let root = root()?;
+    ensure!(cfg!(all(target_os = "macos", target_arch = "aarch64")), "trellis needs a Mac with Apple Silicon (M1 or newer)");
+    // Said now, not after minutes of building.
+    ensure!(Command::new("cmake").arg("--version").output().is_ok(), "CMake is missing: brew install cmake");
     let dist = root.join(".mlx-dist");
     if !dist.join("mlx/lib/libmlx.dylib").is_file() {
         std::fs::create_dir_all(&dist)?;
@@ -133,7 +136,12 @@ fn setup() -> Result<()> {
     }
     std::os::unix::fs::symlink(root.join("target/release/trellis"), &link)?;
     println!("installed: {}", link.display());
-    println!("next: trellis doctor   (then: trellis setup, to download the models)");
+    if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|p| p == bin) {
+        println!("your shell does not look there yet. Run this once, then open a new terminal:");
+        println!("  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc");
+    }
+    println!("try it now:   trellis ui examples/ranger/ranger.glb");
+    println!("for photos:   trellis setup   (downloads the models, about 15 GB, once)");
     Ok(())
 }
 

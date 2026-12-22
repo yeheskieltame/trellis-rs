@@ -1,7 +1,7 @@
 # Working on this repo (for coding agents)
 
 Native Rust port of Microsoft TRELLIS.2 (image to textured 3D) for Apple Silicon. To *use* the
-tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
+tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `read_guide`; one text, keep it current). This file is for changing the code.
 
 ## Layout
 
@@ -47,6 +47,7 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   2 threads, and say before a long GPU run how long it will take.
 - mlx-rs: ops between bf16/f16 arrays and f32 scalars promote to f32 (use `nn::scalar`);
   `use mlx_rs::ops::indexing::IndexOp` for indexing; custom kernels only run on the GPU.
+- Install and usage live in the README (people) and the skill (agents). Change both when a command changes.
 - Keep the CLI/MCP contract stable: JSON field names, error codes and exit codes are documented in
   the skill and relied on by agents.
 

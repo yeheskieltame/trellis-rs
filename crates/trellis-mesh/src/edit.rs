@@ -24,7 +24,7 @@ pub struct EditOptions {
     pub clean: bool,
     /// Parts with less than this share of the surface are dust (only with `clean`).
     pub min_part: f64,
-    /// Keep only the N largest parts.
+    /// Keep only the N largest parts, counted after a remesh.
     pub keep_parts: Option<usize>,
     /// Remove polygons that cannot be seen from outside.
     pub remove_hidden: bool,
@@ -166,7 +166,9 @@ pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
     }
     if opts.clean || opts.keep_parts.is_some() {
         let min = if opts.clean { opts.min_part } else { 0.0 };
-        let n = timed("remove small parts", || clean::remove_small_parts(&mut mesh, min, opts.keep_parts.unwrap_or(usize::MAX)));
+        // A remesh joins parts that touch, so it decides what the largest ones are.
+        let most = opts.keep_parts.filter(|_| opts.remesh.is_none()).unwrap_or(usize::MAX);
+        let n = timed("remove small parts", || clean::remove_small_parts(&mut mesh, min, most));
         log("small_parts", n, &mesh);
     }
     if opts.remove_hidden {
@@ -189,6 +191,11 @@ pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
     }
     if let Some(res) = opts.remesh {
         mesh = timed("remesh", || closed_remesh(&mesh, res));
+        if opts.clean || opts.keep_parts.is_some() {
+            // The grid leaves specks where it just misses a thin spot.
+            let min = if opts.clean { opts.min_part } else { 0.0 };
+            clean::remove_small_parts(&mut mesh, min, opts.keep_parts.unwrap_or(usize::MAX));
+        }
         log("remesh", 1, &mesh);
     }
     if opts.smooth > 0 {
@@ -427,6 +434,10 @@ pub struct Inspection {
     /// Share of the texture covered by the UVs, and the part of it used more than once.
     pub uv_coverage: Option<f32>,
     pub uv_overlap: Option<f32>,
+    /// The model has bones. `edit` and `pack` work on the resting shape without them.
+    pub skeleton: bool,
+    /// Names of the animations.
+    pub clips: Vec<String>,
     pub not_supported: Vec<String>,
     /// What is worth fixing, with the option that fixes it.
     pub advice: Vec<String>,
@@ -453,7 +464,14 @@ pub fn inspect(mut m: Model) -> Inspection {
         }
     };
     let share = |n: usize| 100.0 * n as f32 / r.faces.max(1) as f32;
-    tip(hidden_faces * 100 > r.faces, format!("{hidden_faces} triangles ({:.0}%) are never visible: --remove-hidden", share(hidden_faces)));
+    // Moving limbs bring hidden faces to light.
+    tip(
+        hidden_faces * 100 > r.faces && !m.skinned,
+        format!(
+            "{hidden_faces} triangles ({:.0}%) are never visible: --remove-hidden (not for a figure that will move, nor for printing)",
+            share(hidden_faces)
+        ),
+    );
     tip(
         r.degenerate_faces + r.duplicate_faces > 0,
         format!("{} broken and {} duplicate triangles: fixed by the default cleanup", r.degenerate_faces, r.duplicate_faces),
@@ -494,6 +512,8 @@ pub fn inspect(mut m: Model) -> Inspection {
         has_uvs: !m.uvs.is_empty(),
         uv_coverage,
         uv_overlap,
+        skeleton: m.skinned,
+        clips: m.clips,
         not_supported: m.dropped,
         advice,
     }
