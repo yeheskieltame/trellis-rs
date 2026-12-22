@@ -17,11 +17,15 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   Beyond the original: `edit.rs` (the `edit` and `inspect` pipelines), `model.rs` (GLB/OBJ/STL
   loader), `asset.rs` (writers), `clean.rs` (weld, winding, parts, watertight repair, smooth,
   mirror, report), `hidden.rs` (faces never seen from outside), `transfer.rs` (bakes colour, normal
-  and occlusion maps from one mesh to another).
+  and occlusion maps from one mesh to another), `sculpt.rs` (soft shapes from JSON, surface nets), `paint.rs` (projects
+  pictures onto a model), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
+  `motion` the walk and BoneDry clips, `write` puts them into a GLB and freezes poses).
 - `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
-  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `ui.rs`
+  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `ui.rs`
   (local server of Trellis Studio; the page is `ui/index.html` and `ui/viewer.js`, built into the
   binary).
+- `examples/ranger`: a whole character without an image to 3D model; `build.sh` rebuilds it and is the end to end check of
+  `sculpt`, `paint`, `rig` and `film`.
 - `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
   other models (Hunyuan3D, `reference/.venv-hunyuan`); scoring is `examples/compare_shape.rs`, pictures are Jolteon.
 - `parity/`: Python not needed to build or run: PyTorch golden-output scripts (`reference/.venv`, original code in `reference/`);

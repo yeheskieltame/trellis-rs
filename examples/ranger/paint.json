@@ -1,0 +1,13 @@
+{"models": ["out/clothes.glb", "out/legs.glb", "out/gloves.glb", "out/head.glb"],
+ "sets": [
+  {"name": "outfit", "texture": 4096},
+  {"name": "head", "texture": 2048, "materials": ["head", "eyes", "hair"]}
+ ],
+ "views": [
+  {"image": "views/front.jpg", "turn": 0, "scale": 0.0012239, "origin": [512, 1502]},
+  {"image": "views/back.jpg", "turn": 180, "scale": 0.00124658, "origin": [512, 1480]},
+  {"image": "views/side.jpg", "turn": -90, "scale": 0.00107565, "origin": [430, 1724], "mirror": true},
+  {"image": "views/head_front.jpg", "turn": 0, "scale": 0.000234, "origin": [630, 7792], "weight": 150, "only": ["head", "eyes", "hair"], "trust": ["eyes", "head"]},
+  {"image": "views/head_side.jpg", "turn": -90, "scale": 0.000247, "origin": [656, 7390], "mirror": true, "weight": 30, "only": ["head", "eyes", "hair"], "trust": ["eyes", "head"]},
+  {"image": "views/head_back.jpg", "turn": 180, "scale": 0.0002436, "origin": [624, 7484], "weight": 30, "only": ["head", "hair"]}
+ ]}

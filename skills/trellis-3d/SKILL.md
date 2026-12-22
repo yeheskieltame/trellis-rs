@@ -1,6 +1,6 @@
 ---
 name: trellis-3d
-description: Turn one image of an object into a textured PBR 3D model (.glb) locally on this Mac with TRELLIS.2, and clean up or optimise any GLB, OBJ or STL (`trellis` CLI or `trellis mcp`). Use when asked to make a 3D model, 3D asset, GLB or mesh from a picture, photo, render or product shot, or to inspect, repair, reduce polygons, bake normal maps, make LODs, remesh, make watertight for 3D printing, smooth, mirror, resize, convert, preview or re-export a 3D model.
+description: Turn one image of an object into a textured PBR 3D model (.glb) locally on this Mac with TRELLIS.2, and clean up or optimise any GLB, OBJ or STL (`trellis` CLI or `trellis mcp`). Use when asked to make a 3D model, 3D asset, GLB or mesh from a picture, photo, render or product shot, or to inspect, repair, reduce polygons, bake normal maps, make LODs, remesh, make watertight for 3D printing, smooth, mirror, resize, convert, preview or re-export a 3D model, or to build a character from drawings, texture a model from pictures, rig, animate or film one.
 ---
 
 # trellis: image to 3D on Apple Silicon
@@ -95,6 +95,60 @@ Animations, skins and morph targets are not kept; the result lists them under `n
 The edit result holds `output`, `files` (with LODs), `before`, `after` (check `after.watertight`
 for printing), `steps` and `preview`.
 
+## Characters: sculpt, paint, rig, film
+
+CPU only, seconds each (film: about 0.7 s per frame). A complete example with all files is
+`examples/ranger` in the repository. Works for a model from `trellis generate` too: start at `rig`.
+
+```sh
+trellis sculpt head.json -o head.glb --json          # parts, "watertight" per part
+trellis paint paint.json -o ranger.glb --json        # "seen": share of the surface a picture shows
+trellis rig ranger.glb -o ranger.rigged.glb --json   # "bones", "clips" (with "travel"), "notes", "skipped"
+trellis film ranger.rigged.glb -o ranger.mp4 --clip walk --seconds 6.8 --json
+```
+
+**From nothing to a character:** draw front, side and back with parallel projection (an A-pose, plain light grey
+background, the same height in all of them), plus the head up close. Measure widths and depths in the drawings. Model hard things
+(clothes, belts, boots) with Sculta lofts from those numbers and soft ones with `sculpt`. Paint, look, fix, repeat.
+
+`sculpt` input: metres, Z up, the figure faces -Y (as Sculta). The GLB is Y up.
+
+```json
+{"parts": [{"name": "head", "color": [0.55, 0.27, 0.16], "roughness": 0.5, "cell": 0.0012, "faces": 26000, "shapes": [
+  {"ball": [0, 0.01, 1.716], "size": [0.066, 0.094, 0.082]},
+  {"path": [[0, -0.079, 1.704, 0.006], [0, -0.0985, 1.6645, 0.009]], "blend": 0.011},
+  {"ball": [0.03, -0.084, 1.6975], "size": [0.0165, 0.0135, 0.0095], "mirror": true, "cut": true, "blend": 0.013},
+  {"locks": {"center": [0, 0.013, 1.718], "size": [0.0735, 0.102, 0.086], "list": [[30, 28, 40, 44, 0.015, 0.12]]}, "blend": 0.0015}
+]}]}
+```
+
+- One of `ball` (centre; `size` = radii, `turn` = degrees around X, Y, Z), `path` (`[x, y, z, radius]` points, smoothed; `flat:
+  [share, x, y, z]` squeezes it) or `locks` (hair: `[around, down, turn, reach, radius, lift]`, degrees, on an ellipsoid).
+- `blend` is the width of the soft seam to what stands before it, `cut` takes away, `mirror` adds the copy at -x. Order matters.
+- `cell` is the smallest detail, `faces` the triangle budget. The part's name becomes its material name, which `paint` uses.
+
+`paint` input: paths are relative to the JSON file.
+
+```json
+{"models": ["body.glb", "head.glb"],
+ "sets": [{"name": "outfit", "texture": 4096}, {"name": "head", "texture": 2048, "materials": ["head", "eyes", "hair"]}],
+ "views": [{"image": "front.jpg", "turn": 0, "scale": 0.0012239, "origin": [512, 1502]},
+           {"image": "side.jpg", "turn": -90, "scale": 0.0010757, "origin": [430, 1724], "mirror": true},
+           {"image": "head_front.jpg", "turn": 0, "scale": 0.000234, "origin": [630, 7792], "weight": 150, "only": ["head", "eyes", "hair"], "trust": ["eyes", "head"]}]}
+```
+
+- `turn`: 0 sees the front, 90 the figure's left side, 180 the back. A side view that looks to the right in the picture is -90.
+- `scale` is metres per pixel, `origin` the pixel where the model's origin (ground, middle) lands; it may lie outside the picture.
+- A colour that does not fit its material is ignored, so a pouch does not print on the jacket behind it. `trust` turns that off
+  where one material has many colours (eyes, a face with brows).
+- Optional: `smooth_angle` (40), `relief` (1; strength of the normal map made from the pictures, 0 for none).
+
+`rig`: upright figure, two or four legs apart from each other, arms away from the body. A long coat or skirt that hides the crotch puts the
+hips too low; check the preview. `travel` is how many metres to move the figure per loop. Without BoneDry the walk of people still
+works; the idle and the trot of animals are listed in `skipped`.
+
+`film`: `--clip`, `--from` and `--sweep` (degrees), `--zoom 4 --look 0.9` for a face, `.mp4` or `.gif`. Needs Jolteon and ffmpeg.
+
 ## Polish with Hullyeah, Jolteon, BoneDry and Sculta
 
 `trellis` makes the asset and keeps its texture. Four Rust tools from https://github.com/wrong-nebula (each also an MCP server)
@@ -107,7 +161,7 @@ Checked on 2026-12-22 with a TRELLIS.2 lion (300k triangles, 2048 texture):
 | Fewer triangles, LODs, holes, normal map | `trellis edit` | Keeps the texture. `--faces 20000 --normal-map` takes 2 s |
 | Collision hulls, physics, mesh checks | `hullyeah eval --in a.glb -e 'decompose(max_hulls=8)' --glb b.glb` | Hulls (`UCX_*`) and LOD nodes are right. **0.4.0 drops the textures on every step** (UVs stay); only `bake_maps(res=1024)` writes them again, darker and with 43% UV use. Fixed in [PR #29](https://github.com/wrong-nebula/hullyeah/pull/29), not released yet |
 | Look at it | `jolteon render a.glb --mode pt --backend gpu --sheet 4view --out a.png` | Reads our textures and Y up correctly, 0.1 to 0.4 s |
-| Skeleton and walk cycle | `bonedry eval rig.bd` with `load("a.glb")`, `bind_skin(mesh="asm")` | Runs, but `quadruped_rig` is a ready-made animal with its own body, not a rig that fits the model. For a generated model use `skeleton() | bone(...)` placed from the model's size, then `bind_skin(mesh="asm")` |
+| Skeleton and walk cycle | `trellis rig a.glb` | Finds the skeleton from the shape and keeps the textures. BoneDry alone drops them, and its skin weights leak between legs that stand close |
 | Add modelled parts | `sculta` with `load("a.glb")` | Refuses more than 200k triangles: run `trellis edit --faces 150000` first |
 
 All agree on the mesh: after welding, `hullyeah inspect` and `trellis inspect` report the same open and non-manifold edges.
@@ -137,7 +191,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 `trellis mcp` serves the same features over the Model Context Protocol (stdio). Tools:
 `check_setup`, `download_models`, `generate_3d` (returns a job id), `get_job` (waits up to 55 s
 per call, returns the preview image when done), `list_jobs`, `export_glb`, `preview_glb`,
-`inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `edit_model` (same options as `trellis edit`, with underscores; waits for the
+`inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `rig_model`, `film_model`, `sculpt_model`, `paint_model`, `edit_model` (same options as `trellis edit`, with underscores; waits for the
 result by default).
 
 - Claude Code: `claude mcp add trellis -- trellis mcp`

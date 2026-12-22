@@ -13,6 +13,8 @@ so you get the same models without Python, CUDA or a cloud account.
 - **Clean up any model:** GLB, OBJ or STL, also ones made elsewhere. Repair, polygon budget, levels of
   detail, normal and occlusion maps, watertight remesh, smoothing, mirroring, scale. The texture is
   baked onto the new mesh. Seconds, CPU only.
+- **Characters:** sculpt soft shapes from text, paint a model from drawings, find a skeleton and make it
+  walk, film it. CPU only.
 - **Studio:** a local web page to generate, inspect, edit and compare versions. Works offline.
 - **Built for agents:** every command speaks JSON with stable error codes, and `trellis mcp` serves the
   same tools to Claude, Codex or any MCP client.
@@ -91,6 +93,26 @@ Left to right: the photo, the real shape, TRELLIS.2 512, Hunyuan3D 2.0. Eight ob
 show a direction, not a final ranking. Method, caveats and scripts: [`bench/README.md`](bench/README.md).
 Objects from Google Scanned Objects (CC BY 4.0) and Poly Haven (CC0).
 
+## A character from start to finish
+
+<a href="examples/ranger/ranger.glb"><img src="docs/img/ranger.webp" width="360" alt="A ranger in a green jacket walks while he turns once"></a>
+
+This ranger was made **without** an image to 3D model. Codex drew him, Claude wrote his shape as text, and
+the tools here did the rest on the CPU, in about 10 seconds from the text files to the walking model.
+
+![Codex's drawing of the front, the sculpted shape, the painted model, the walking model and his face](docs/img/ranger-steps.jpg)
+
+```sh
+sculta eval --strict --scene --out clothes.glb clothes.sculta   # clothes and boots: exact, hard surfaces
+trellis sculpt head.json                                        # head, hair, hands: shapes that melt together
+trellis paint paint.json -o ranger.glb                          # the drawings become colour and normal map
+trellis rig ranger.glb                                          # skeleton, weights, walk and idle
+trellis film ranger.rigged.glb -o ranger.mp4                    # the film
+```
+
+Files, measurements and the script are in [`examples/ranger`](examples/ranger). The same drawing through
+TRELLIS.2, next to this one, is still to come.
+
 ## Finish the asset with the wrong-nebula tools
 
 `trellis` makes the model and keeps its texture. Four small Rust tools from
@@ -103,7 +125,8 @@ MCP server, so an agent can drive the whole chain. `trellis doctor` shows which 
 | Lighter mesh, LODs, normal map | trellis | `trellis edit a.glb --faces 20000 --normal-map --lods 2 -o game.glb` |
 | Collision hulls, physics checks | [Hullyeah](https://github.com/wrong-nebula/hullyeah) | `hullyeah eval --in game.glb -e 'decompose(max_hulls=8)' --glb hulls.glb` |
 | Look at it under real light | [Jolteon](https://github.com/wrong-nebula/jolteon) | `jolteon render game.glb --mode pt --backend gpu --sheet 4view --out game.png` |
-| Skeleton, skin, walk cycle | [BoneDry](https://github.com/wrong-nebula/bonedry) | a `.bd` script with `load("game.glb")`, `skeleton() \| bone(...)`, `bind_skin(...)` |
+| Skeleton, skin, walk cycle | trellis, with [BoneDry](https://github.com/wrong-nebula/bonedry) for animals and the idle | `trellis rig game.glb` |
+| A film of it | trellis with Jolteon and ffmpeg | `trellis film game.rigged.glb -o game.mp4` |
 | Add modelled parts | [Sculta](https://github.com/wrong-nebula/sculta) | `load("game.glb")` in a Sculta script (200k triangles at most) |
 
 <img src="docs/img/lion-jolteon.jpg" width="320" alt="A lion made with trellis, reduced to 20,000 triangles and path traced with Jolteon">

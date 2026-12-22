@@ -101,15 +101,15 @@ impl Model {
 
 // ---------------------------------------------------------------------------------------- GLB
 
-type Mat4 = [[f32; 4]; 4]; // columns
+pub(crate) type Mat4 = [[f32; 4]; 4]; // columns
 
-const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+pub(crate) const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
+pub(crate) fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
     std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| a[k][r] * b[c][k]).sum()))
 }
 
-fn node_matrix(n: &Value) -> Mat4 {
+pub(crate) fn node_matrix(n: &Value) -> Mat4 {
     let floats = |key: &str, default: &[f32]| -> Vec<f32> {
         match n[key].as_array() {
             Some(a) if a.len() == default.len() => a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect(),
@@ -145,7 +145,7 @@ fn view_bytes<'a>(doc: &Value, bin: &'a [u8], view: usize) -> Result<&'a [u8]> {
 }
 
 /// Reads an accessor as `N` floats per element, applying integer normalisation.
-fn read_floats<const N: usize>(doc: &Value, bin: &[u8], index: usize) -> Result<Vec<[f32; N]>> {
+pub(crate) fn read_floats<const N: usize>(doc: &Value, bin: &[u8], index: usize) -> Result<Vec<[f32; N]>> {
     let acc = &doc["accessors"][index];
     let count = acc["count"].as_u64().context("accessor count")? as usize;
     let parts = match acc["type"].as_str().unwrap_or("") {
@@ -153,6 +153,7 @@ fn read_floats<const N: usize>(doc: &Value, bin: &[u8], index: usize) -> Result<
         "VEC2" => 2,
         "VEC3" => 3,
         "VEC4" => 4,
+        "MAT4" => 16,
         t => bail!("unsupported accessor type {t}"),
     };
     ensure!(parts >= N, "accessor has {parts} components, expected {N}");
@@ -190,7 +191,7 @@ fn read_floats<const N: usize>(doc: &Value, bin: &[u8], index: usize) -> Result<
     Ok((0..count).map(|i| std::array::from_fn(|k| get(i * stride + k * size))).collect())
 }
 
-fn read_indices(doc: &Value, bin: &[u8], index: usize) -> Result<Vec<u32>> {
+pub(crate) fn read_indices(doc: &Value, bin: &[u8], index: usize) -> Result<Vec<u32>> {
     let acc = &doc["accessors"][index];
     let count = acc["count"].as_u64().context("accessor count")? as usize;
     let data = view_bytes(doc, bin, acc["bufferView"].as_u64().context("index buffer view")? as usize)?;

@@ -44,7 +44,7 @@ fn default_hulls() -> usize {
     DEFAULT_HULLS
 }
 
-fn default_true() -> bool {
+pub fn default_true() -> bool {
     true
 }
 
@@ -120,8 +120,11 @@ pub fn pack(p: &PackJob) -> Result<Value> {
 
 /// Runs a companion tool and returns its stdout. They do not all report failure in the exit code, so
 /// callers also check what was written.
-fn tool(name: &str, args: &[&std::ffi::OsStr]) -> Result<String> {
-    let path = setup::find_tool(name).with_context(|| format!("{name} is not installed (github.com/wrong-nebula/{name})"))?;
+pub fn tool(name: &str, args: &[&std::ffi::OsStr]) -> Result<String> {
+    let path = setup::find_tool(name).with_context(|| match name {
+        "ffmpeg" => "ffmpeg is not installed (brew install ffmpeg)".to_string(),
+        _ => format!("{name} is not installed (github.com/wrong-nebula/{name})"),
+    })?;
     let log = tempfile(name);
     let file = std::fs::File::create(&log)?;
     let mut child = Command::new(path)
@@ -152,7 +155,7 @@ fn tool(name: &str, args: &[&std::ffi::OsStr]) -> Result<String> {
     }
 }
 
-fn tempfile(name: &str) -> PathBuf {
+pub fn tempfile(name: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!("trellis-{}-{n}-{name}", std::process::id()))

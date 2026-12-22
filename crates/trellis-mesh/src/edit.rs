@@ -356,7 +356,7 @@ fn mirrored_source(mut m: Model, axis: usize, positive: bool) -> Model {
 }
 
 /// Splits vertices so that edges sharper than `angle` degrees get a hard shading break.
-fn hard_edges(m: &mut UvMesh, angle: f32) {
+pub(crate) fn hard_edges(m: &mut UvMesh, angle: f32) {
     if angle >= 180.0 {
         return;
     }

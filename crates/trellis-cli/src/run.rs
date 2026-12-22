@@ -326,3 +326,52 @@ pub fn inspect(input: &Path) -> Result<Value> {
     v["bytes"] = json!(std::fs::metadata(input)?.len());
     Ok(v)
 }
+
+pub fn sculpt(input: &Path, output: Option<PathBuf>, preview: bool) -> Result<Value> {
+    use trellis_mesh::sculpt;
+    let t0 = Instant::now();
+    let invalid = |e: anyhow::Error| InvalidInput(format!("{}: {e:#}", input.display()));
+    let text = std::fs::read(input).map_err(|e| invalid(e.into()))?;
+    let plan: sculpt::Sculpture = serde_json::from_slice(&text).map_err(|e| invalid(e.into()))?;
+    let done = sculpt::sculpt(&plan).map_err(invalid)?;
+    let output = output.unwrap_or_else(|| input.with_extension("glb"));
+    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = sculpt::save(&plan, &done, &output)?;
+    let png = preview_path(&output);
+    if preview {
+        preview_glb(&output, &png, &PreviewOptions::default(), None)?;
+    }
+    let parts = done.iter().map(|d| {
+        let r = trellis_mesh::clean::report(&d.mesh);
+        json!({ "name": d.name, "faces": r.faces, "watertight": r.watertight })
+    });
+    Ok(json!({
+        "type": "result", "ok": true, "output": absolute(&output), "bytes": bytes,
+        "preview": preview.then(|| absolute(&png)), "parts": parts.collect::<Vec<_>>(),
+        "timings_s": { "total": (t0.elapsed().as_secs_f32() * 100.0).round() / 100.0 },
+    }))
+}
+
+pub fn paint(plan: &Path, output: Option<PathBuf>, preview: bool) -> Result<Value> {
+    let t0 = Instant::now();
+    let invalid = |e: anyhow::Error| InvalidInput(format!("{}: {e:#}", plan.display()));
+    let text = std::fs::read(plan).map_err(|e| invalid(e.into()))?;
+    let job = serde_json::from_slice(&text).map_err(|e| invalid(e.into()))?;
+    let output = output.unwrap_or_else(|| plan.with_extension("glb"));
+    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let base = plan.parent().unwrap_or(Path::new("."));
+    let (bytes, faces, seen) = trellis_mesh::paint::paint(&job, base, &output).map_err(invalid)?;
+    let png = preview_path(&output);
+    if preview {
+        preview_glb(&output, &png, &PreviewOptions::default(), None)?;
+    }
+    Ok(json!({
+        "type": "result", "ok": true, "output": absolute(&output), "bytes": bytes, "faces": faces,
+        "seen": (seen * 100.0).round() / 100.0, "preview": preview.then(|| absolute(&png)),
+        "timings_s": { "total": (t0.elapsed().as_secs_f32() * 10.0).round() / 10.0 },
+    }))
+}

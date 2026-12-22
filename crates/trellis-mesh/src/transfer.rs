@@ -227,14 +227,16 @@ fn to_u8(x: f32) -> u8 {
 }
 
 /// A covered texel: index, position, normal and tangent frame of the new surface.
-struct Texel {
-    at: u32,
-    p: [f32; 3],
-    n: [f32; 3],
-    t: [f32; 4],
+pub(crate) struct Texel {
+    pub at: u32,
+    /// A corner of the triangle it lies on.
+    pub vertex: u32,
+    pub p: [f32; 3],
+    pub n: [f32; 3],
+    pub t: [f32; 4],
 }
 
-fn texels(uv: &UvMesh, tan: &[[f32; 4]], n: usize) -> Vec<Texel> {
+pub(crate) fn texels(uv: &UvMesh, tan: &[[f32; 4]], n: usize) -> Vec<Texel> {
     let raster = rasterize(&uv.uvs, &uv.faces, n);
     (0..(n * n) as u32)
         .into_par_iter()
@@ -249,7 +251,7 @@ fn texels(uv: &UvMesh, tan: &[[f32; 4]], n: usize) -> Vec<Texel> {
             } else {
                 std::array::from_fn(|k| if k < 3 { tan[f[0]][k] * w[0] + tan[f[1]][k] * w[1] + tan[f[2]][k] * w[2] } else { tan[f[0]][3] })
             };
-            Texel { at: i, p: mix(&uv.vertices), n: mix(&uv.normals), t }
+            Texel { at: i, vertex: f[0] as u32, p: mix(&uv.vertices), n: mix(&uv.normals), t }
         })
         .collect()
 }
@@ -336,7 +338,7 @@ pub fn bake(uv: &UvMesh, tan: &[[f32; 4]], src: &Source, opts: &BakeOptions) -> 
 }
 
 /// Coordinates of `s` in the frame `(t, b, n)`, so that `t*x + b*y + n*z` points along `s`.
-fn inverse_frame(t: [f32; 3], b: [f32; 3], n: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+pub(crate) fn inverse_frame(t: [f32; 3], b: [f32; 3], n: [f32; 3], s: [f32; 3]) -> [f32; 3] {
     let (r0, r1, r2) = (cross(b, n), cross(n, t), cross(t, b));
     let det = dot(t, r0);
     let v = [dot(r0, s), dot(r1, s), dot(r2, s)];

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::errors;
 use crate::pack::{self, PackJob};
+use crate::rig::{self, FilmJob, RigJob};
 use crate::run::{self, EditJob, ExportJob, GenerateParams};
 use crate::setup;
 
@@ -31,7 +33,9 @@ pipeline 512. Jobs run one at a time; extra jobs queue. Any GLB, OBJ or STL (gen
 improved in seconds: inspect_model lists what is wrong with it and which option fixes it, edit_model repairs, \
 reduces polygons, bakes normal maps, makes levels of detail, remeshes, smooths, mirrors and resizes. \
 pack_model does the whole finish for a game in one call: light model with normal map, levels of detail, \
-collision hulls and a beauty render in one folder.";
+collision hulls and a beauty render in one folder. rig_model gives a standing figure a skeleton, weights and a \
+walk, film_model makes a video of it. Without a photo a character can be built from text: sculpt_model turns a \
+JSON list of soft shapes into heads, hands and hair, paint_model colours models from drawn views.";
 
 #[derive(Clone)]
 enum Work {
@@ -39,6 +43,10 @@ enum Work {
     Export(ExportJob),
     Edit(EditJob),
     Pack(PackJob),
+    Rig(RigJob),
+    Film(FilmJob),
+    Sculpt { input: PathBuf, output: Option<PathBuf> },
+    Paint { input: PathBuf, output: Option<PathBuf> },
     Setup,
 }
 
@@ -109,6 +117,10 @@ fn worker(jobs: Arc<Jobs>, rx: mpsc::Receiver<(String, Work)>) {
             Work::Export(p) => run::export(p),
             Work::Edit(p) => run::edit(p),
             Work::Pack(p) => pack::pack(p),
+            Work::Rig(p) => rig::rig(p),
+            Work::Film(p) => rig::film(p),
+            Work::Sculpt { input, output } => run::sculpt(input, output.clone(), true),
+            Work::Paint { input, output } => run::paint(input, output.clone(), true),
             Work::Setup => setup_all(&mut emit),
         }));
         let (status, result) = match outcome {
@@ -211,6 +223,13 @@ fn schema_pack() -> Value {
 }
 
 fn tools() -> Value {
+    let path = |about: &str| json!({ "type": "string", "description": about });
+    let wait = json!({ "type": "integer", "minimum": 0, "maximum": MAX_WAIT_S, "default": MAX_WAIT_S });
+    let plan = |about: &str| {
+        json!({ "type": "object", "properties": {
+            "input": path(about), "output": path("Absolute path of the .glb to write (default: <input>.glb)."), "wait_seconds": wait
+        }, "required": ["input"], "additionalProperties": false })
+    };
     json!([
         {
             "name": "generate_3d",
@@ -282,6 +301,43 @@ fn tools() -> Value {
             "name": "pack_model",
             "description": "Turn any .glb, .obj or .stl into a folder a game can use: cleaned model with normal map, levels of detail, UCX_ collision hulls, beauty render and asset.json. Steps whose tool is missing are listed in `skipped`. Returns a job id; usually finishes within the default wait.",
             "inputSchema": schema_pack(),
+        },
+        {
+            "name": "rig_model",
+            "description": "Give a standing figure (.glb, two or four legs) a skeleton found from its shape, skin weights and clips: walk and idle for people, a trot for animals (idle and trot need bonedry). `travel` of a clip is how far to move the figure per loop. Textures stay untouched.",
+            "inputSchema": { "type": "object", "properties": {
+                "input": path("Absolute path of the .glb."),
+                "output": path("Absolute path of the .glb to write (default: <input>.rigged.glb)."),
+                "kind": { "type": "string", "enum": ["biped", "quadruped"], "description": "Only if the shape misleads." },
+                "motion": { "type": "boolean", "default": true },
+                "wait_seconds": wait.clone()
+            }, "required": ["input"], "additionalProperties": false }
+        },
+        {
+            "name": "film_model",
+            "description": "Film a rigged .glb (or a still one) in a studio while it turns, to .mp4 or .gif. CPU only, about 0.7 s per frame. Needs jolteon and ffmpeg.",
+            "inputSchema": { "type": "object", "properties": {
+                "input": path("Absolute path of the .glb."),
+                "output": path("Absolute path of the video (default: <input>.mp4)."),
+                "clip": { "type": "string", "description": "Clip to play (default: the first)." },
+                "seconds": { "type": "number", "default": 6 }, "fps": { "type": "integer", "default": 30 },
+                "width": { "type": "integer", "default": 1080 }, "height": { "type": "integer", "default": 1350 },
+                "from": { "type": "number", "default": -28, "description": "Degrees turned at the start; 0 looks into the camera." },
+                "sweep": { "type": "number", "default": 360, "description": "Degrees it turns until the end." },
+                "zoom": { "type": "number", "default": 1, "description": "1 shows the whole figure, 4 a quarter of its height." },
+                "look": { "type": "number", "default": 0.5, "description": "Height looked at when zoomed in: 0 ground, 1 top." },
+                "wait_seconds": wait.clone()
+            }, "required": ["input"], "additionalProperties": false }
+        },
+        {
+            "name": "sculpt_model",
+            "description": "Build organic shapes from a JSON file: balls and paths that melt into closed surfaces, one part per material. The format is in the trellis-3d skill.",
+            "inputSchema": plan("Absolute path of the .json that describes the shapes.")
+        },
+        {
+            "name": "paint_model",
+            "description": "Colour models from pictures of their front, sides and back, as a JSON file describes: base colour, roughness and normal map. The format is in the trellis-3d skill.",
+            "inputSchema": plan("Absolute path of the .json with models, pictures and textures.")
         },
         {
             "name": "check_setup",
@@ -373,7 +429,7 @@ impl Server {
     fn start_job(&self, kind: &'static str, work: Work, args: &Value) -> Result<Value> {
         let id = self.submit(kind, work);
         // Edits take seconds, the rest minutes.
-        let wait = if matches!(kind, "edit" | "pack") { MAX_WAIT_S } else { 0 };
+        let wait = if matches!(kind, "edit" | "pack" | "rig" | "film" | "sculpt" | "paint") { MAX_WAIT_S } else { 0 };
         let job = self.jobs.wait(&id, wait_arg(args, wait)).context("job vanished")?;
         self.job_response(&job)
     }
@@ -423,6 +479,31 @@ impl Server {
                 let p: PackJob = serde_json::from_value(with_options(params, &fields)).map_err(invalid)?;
                 pack::check(&p)?;
                 self.start_job("pack", Work::Pack(p), &args)
+            }
+            "rig_model" | "film_model" | "sculpt_model" | "paint_model" => {
+                if let Some(p) = params.as_object_mut() {
+                    p.remove("wait_seconds");
+                }
+                let work = match name {
+                    "rig_model" => Work::Rig(serde_json::from_value(params).map_err(invalid)?),
+                    "film_model" => Work::Film(serde_json::from_value(params).map_err(invalid)?),
+                    _ => {
+                        let output = params["output"].as_str().map(PathBuf::from);
+                        let input = PathBuf::from(params["input"].as_str().context("input is required")?);
+                        if name == "sculpt_model" {
+                            Work::Sculpt { input, output }
+                        } else {
+                            Work::Paint { input, output }
+                        }
+                    }
+                };
+                let kind = match &work {
+                    Work::Rig(_) => "rig",
+                    Work::Film(_) => "film",
+                    Work::Sculpt { .. } => "sculpt",
+                    _ => "paint",
+                };
+                self.start_job(kind, work, &args)
             }
             "inspect_model" => {
                 let input = args["input"].as_str().context("input is required")?;

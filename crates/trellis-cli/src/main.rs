@@ -1,6 +1,7 @@
 mod errors;
 mod mcp;
 mod pack;
+mod rig;
 mod run;
 mod setup;
 mod ui;
@@ -214,6 +215,73 @@ enum Cmd {
         #[command(flatten)]
         edit: EditArgs,
     },
+    /// Give a standing figure (two or four legs, GLB) a skeleton, skin weights and a walk. The skeleton is
+    /// found from the shape. The walk needs BoneDry; without it the rig is still made.
+    Rig {
+        input: PathBuf,
+        /// Output .glb (default: <input>.rigged.glb).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// `biped` or `quadruped`, if the shape misleads.
+        #[arg(long, value_parser = |s: &str| serde_json::from_value::<trellis_mesh::rig::Kind>(s.into()).map_err(|_| "use biped or quadruped"))]
+        kind: Option<trellis_mesh::rig::Kind>,
+        /// Only the skeleton and weights.
+        #[arg(long)]
+        no_motion: bool,
+        #[arg(long)]
+        no_preview: bool,
+    },
+    /// Film a rigged model (GLB) in a studio while it turns. Jolteon draws the frames on the CPU, ffmpeg
+    /// joins them.
+    Film {
+        input: PathBuf,
+        /// .mp4 or .gif (default: <input>.mp4).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Clip to play (default: the first one).
+        #[arg(long)]
+        clip: Option<String>,
+        #[arg(long, default_value_t = 6.0)]
+        seconds: f32,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        #[arg(long, default_value_t = 1080)]
+        width: u32,
+        #[arg(long, default_value_t = 1350)]
+        height: u32,
+        /// Degrees the figure is turned at the start; 0 looks into the camera.
+        #[arg(long, default_value_t = -28.0, allow_negative_numbers = true)]
+        from: f32,
+        /// Degrees it turns until the end.
+        #[arg(long, default_value_t = 360.0, allow_negative_numbers = true)]
+        sweep: f32,
+        /// 1 shows the whole figure, 4 a quarter of its height.
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f32,
+        /// Height the camera looks at when zoomed in: 0 the ground, 1 the top.
+        #[arg(long, default_value_t = 0.5)]
+        look: f32,
+    },
+    /// Build organic shapes (heads, hands, hair) from a JSON description: balls and paths that melt into
+    /// one closed surface. Format: skills/trellis-3d/SKILL.md.
+    Sculpt {
+        input: PathBuf,
+        /// Output .glb (default: <input>.glb).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        no_preview: bool,
+    },
+    /// Colour a model from pictures of its front, sides and back: base colour, roughness and normal map.
+    /// The plan is JSON. Format: skills/trellis-3d/SKILL.md.
+    Paint {
+        plan: PathBuf,
+        /// Output .glb (default: <plan>.glb).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        no_preview: bool,
+    },
     /// Report on a model (GLB, OBJ, STL): polygons, holes, hidden and broken faces, UVs, and what to fix.
     Inspect { input: PathBuf },
     /// Render a model (GLB, OBJ, STL) to a PNG contact sheet (4 views) to check the result visually.
@@ -328,6 +396,14 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
                 options: trellis_mesh::edit::EditOptions { lods, ..edit.options() },
             })
         }
+        Cmd::Rig { input, output, kind, no_motion, no_preview } => {
+            rig::rig(&rig::RigJob { input, output, kind, motion: !no_motion, preview: !no_preview })
+        }
+        Cmd::Film { input, output, clip, seconds, fps, width, height, from, sweep, zoom, look } => {
+            rig::film(&rig::FilmJob { input, output, clip, seconds, fps, width, height, from, sweep, zoom, look })
+        }
+        Cmd::Sculpt { input, output, no_preview } => run::sculpt(&input, output, !no_preview),
+        Cmd::Paint { plan, output, no_preview } => run::paint(&plan, output, !no_preview),
         Cmd::Inspect { input } => run::inspect(&input),
         Cmd::Preview { glb, output, reference, size, wireframe } => {
             let output = output.unwrap_or_else(|| run::preview_path(&glb));
