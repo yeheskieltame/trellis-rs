@@ -13,20 +13,12 @@ pub struct ChartParams {
     pub global_iterations: u32,
     pub area_penalty_weight: f32,
     pub perimeter_area_ratio_weight: f32,
-    /// Not in CuMesh (0 = unlimited): never merge two charts into one with more faces than this.
-    pub max_chart_faces: u32,
 }
 
 /// `CuMesh.compute_charts` defaults (`cumesh.py:361-369`). `refine_iterations = 0`.
 impl Default for ChartParams {
     fn default() -> Self {
-        Self {
-            cone_thresh: std::f32::consts::FRAC_PI_2,
-            global_iterations: 1,
-            area_penalty_weight: 0.1,
-            perimeter_area_ratio_weight: 1e-4,
-            max_chart_faces: 0,
-        }
+        Self { cone_thresh: std::f32::consts::FRAC_PI_2, global_iterations: 1, area_penalty_weight: 0.1, perimeter_area_ratio_weight: 1e-4 }
     }
 }
 
@@ -35,7 +27,7 @@ impl Default for ChartParams {
 pub struct Charts {
     pub count: usize,
     /// Chart id of each face.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub chart_ids: Vec<u32>,
     pub vmap: Vec<u32>,
     pub vertex_offset: Vec<usize>,
@@ -203,9 +195,6 @@ pub fn compute_charts(v: &[[f32; 3]], f: &[[u32; 3]], params: &ChartParams) -> C
                 .into_par_iter()
                 .map(|e| {
                     let (c0, c1) = ((keys[e] >> 32) as usize, (keys[e] & 0xFFFF_FFFF) as usize);
-                    if params.max_chart_faces > 0 && size[c0] + size[c1] > params.max_chart_faces {
-                        return f32::INFINITY;
-                    }
                     let (h0, h1) = (half[c0], half[c1]);
                     let ang = dot(axis[c0], axis[c1]).min(1.0).max(-1.0).acos();
                     let lo = (-h0).min(ang - h1);
@@ -321,5 +310,13 @@ fn construct_chart_mesh(f: &[[u32; 3]], chart: Vec<u32>, nc: usize) -> Charts {
         vmap.extend(vs);
         faces.extend(fs);
     }
-    Charts { count: nc, chart_ids: chart, vmap, vertex_offset, faces, face_offset }
+    Charts {
+        count: nc,
+        #[cfg(test)]
+        chart_ids: chart,
+        vmap,
+        vertex_offset,
+        faces,
+        face_offset,
+    }
 }

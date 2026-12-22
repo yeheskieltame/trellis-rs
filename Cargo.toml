@@ -33,7 +33,7 @@ opt-level = 2
 mlx-sys = { path = "vendor/mlx-sys" }
 
 [workspace.lints.clippy]
-# Index loops mirror the PyTorch and C++ code they port, which keeps parity reviews easy.
+# Index loops mirror the PyTorch and CUDA code they port, which keeps parity reviews easy.
 needless_range_loop = "allow"
 too_many_arguments = "allow"
 # `!(a < b)` is deliberate: it is true for NaN, which the ported code relies on.

@@ -1,29 +1,16 @@
-//! UV unwrap: degenerate removal, CuMesh chart clustering, xatlas per chart,
-//! vertex normals (spec §3.5, §3.6).
+//! UV unwrap: degenerate removal, CuMesh chart clustering, flattening and packing, vertex normals
+//! (spec §3.5, §3.6). The original flattens and packs with xatlas; this is our own.
 
 mod charts;
-mod xatlas;
+mod flatten;
+mod pack;
 
 use std::time::Instant;
 
-use crate::mesh::{cross, dot, sub, Mesh, UvMesh};
+use crate::mesh::{cross, dot, norm, scale, sub, Mesh, UvMesh};
 use rayon::prelude::*;
 
-pub use charts::ChartParams;
-pub use xatlas::{ChartOptions, PackOptions};
-
-/// xatlas `PackOptions::padding`. The original keeps 0: with `bilinear = true` and the atlas scaled
-/// to ~1024², charts are already separated by ~1 atlas texel (~4 texels of the 4096 texture), and the
-/// bake inpaints the gutters. Raise to 1-2 only if mipmapped sampling shows seam bleeding.
-pub const PACK_PADDING: u32 = 0;
-
-/// `ChartParams::max_chart_faces` used by [`unwrap`]. 0 keeps CuMesh's unbounded clusters. xatlas
-/// chart growth is quadratic in chart size, so large smooth clusters dominate the run time.
-pub const MAX_CHART_FACES: u32 = 0;
-
-pub fn pack_options() -> PackOptions {
-    PackOptions { padding: PACK_PADDING, ..PackOptions::default() }
-}
+use charts::ChartParams;
 
 /// `remove_degenerate_faces(abs=1e-24, rel=1e-12)` then order-preserving removal of unreferenced
 /// vertices. Returns the cleaned mesh and, per kept vertex, its index in the input.
@@ -68,7 +55,7 @@ fn remove_degenerate(mesh: &Mesh) -> (Mesh, Vec<u32>) {
 }
 
 /// CuMesh `compute_vertex_normals`: area-weighted sum of face crosses, normalised with rsqrt;
-/// NaN falls back to the (unnormalised) cross of the first incident face.
+/// where the faces cancel out, the normal of the first one (which the original leaves unnormalised).
 fn vertex_normals(m: &Mesh) -> Vec<[f32; 3]> {
     let crosses: Vec<[f32; 3]> = m
         .faces
@@ -96,7 +83,8 @@ fn vertex_normals(m: &Mesh) -> Vec<[f32; 3]> {
             let inv = 1.0 / dot(n, n).sqrt();
             let n = [n[0] * inv, n[1] * inv, n[2] * inv];
             if n[0].is_nan() && f0 != u32::MAX {
-                crosses[f0 as usize]
+                let c = crosses[f0 as usize];
+                scale(c, 1.0 / norm(c))
             } else {
                 n
             }
@@ -104,93 +92,83 @@ fn vertex_normals(m: &Mesh) -> Vec<[f32; 3]> {
         .collect()
 }
 
-pub fn unwrap(mesh: &Mesh) -> UvMesh {
-    let params = ChartParams { max_chart_faces: MAX_CHART_FACES, ..ChartParams::default() };
-    unwrap_with(mesh, &params, &ChartOptions::default(), &pack_options()).expect("uv unwrap failed")
+/// A flat chart: indices of its vertices in the mesh, their layout, and its faces.
+struct Chart {
+    verts: Vec<u32>,
+    uv: Vec<[f32; 2]>,
+    faces: Vec<[u32; 3]>,
 }
 
-/// As [`unwrap`], with charts kept about two texels apart in a texture of `size` pixels. The plain
-/// packing only separates charts by one texel of a ~1K atlas, so below 4K their colours would mix.
-pub fn unwrap_for(mesh: &Mesh, size: u32) -> UvMesh {
-    if size >= 4096 {
-        return unwrap(mesh);
+/// Flattens the chart, or cuts it into flatter ones until that works.
+fn flatten_or_cut(v: &[[f32; 3]], verts: &[u32], faces: &[[u32; 3]], cone: f32, out: &mut Vec<Chart>) {
+    let positions: Vec<[f32; 3]> = verts.iter().map(|&i| v[i as usize]).collect();
+    if let Some(uv) = flatten::flatten(&positions, faces) {
+        out.push(Chart { verts: verts.to_vec(), uv, faces: faces.to_vec() });
+        return;
     }
-    // xatlas overshoots the requested resolution by about a third.
-    let pack = PackOptions { padding: 2, resolution: size * 3 / 4, ..PackOptions::default() };
-    unwrap_with(mesh, &ChartParams::default(), &ChartOptions::default(), &pack).expect("uv unwrap failed")
+    // A cone of zero leaves single triangles, which are always flat.
+    let cone = if cone > 0.05 { 0.6 * cone } else { 0.0 };
+    let parts = charts::compute_charts(&positions, faces, &ChartParams { cone_thresh: cone, ..Default::default() });
+    for i in 0..parts.count {
+        let (vm, fs) = parts.chart(i);
+        let vm: Vec<u32> = vm.iter().map(|&j| verts[j as usize]).collect();
+        flatten_or_cut(v, &vm, fs, cone, out);
+    }
 }
 
-pub fn unwrap_with(mesh: &Mesh, chart_params: &ChartParams, chart_options: &ChartOptions, pack: &PackOptions) -> anyhow::Result<UvMesh> {
+/// Splits the mesh into flat charts and packs them into a texture of `size x size` texels, at least two
+/// texels apart.
+pub fn unwrap_for(mesh: &Mesh, size: u32) -> UvMesh {
     let t0 = Instant::now();
     let (s, to_input) = remove_degenerate(mesh);
     if s.faces.is_empty() {
-        return Ok(UvMesh::default());
+        return UvMesh::default();
     }
-    let charts = charts::compute_charts(&s.vertices, &s.faces, chart_params);
+    let params = ChartParams::default();
+    let clusters = charts::compute_charts(&s.vertices, &s.faces, &params);
     let t1 = Instant::now();
-    tracing::info!(
-        "uv: {} faces ({} degenerate removed), {} clusters in {:.2}s",
-        s.faces.len(),
-        mesh.faces.len() - s.faces.len(),
-        charts.count,
-        (t1 - t0).as_secs_f32()
-    );
-
-    let mut atlas = xatlas::Atlas::new();
-    let mut positions = Vec::new();
-    for i in 0..charts.count {
-        let (vm, fs) = charts.chart(i);
-        positions.clear();
-        positions.extend(vm.iter().map(|&j| s.vertices[j as usize]));
-        atlas.add_mesh(&positions, fs)?;
-    }
-    atlas.compute_charts(chart_options);
+    let flat: Vec<Vec<Chart>> = (0..clusters.count)
+        .into_par_iter()
+        .map(|i| {
+            let (vm, fs) = clusters.chart(i);
+            let mut out = Vec::new();
+            flatten_or_cut(&s.vertices, vm, fs, params.cone_thresh, &mut out);
+            out
+        })
+        .collect();
+    let flat: Vec<Chart> = flat.into_iter().flatten().collect();
     let t2 = Instant::now();
-    atlas.pack_charts(pack);
+    let packed = pack::pack(&flat, size as usize);
     let t3 = Instant::now();
-    let info = atlas.info();
-    anyhow::ensure!(info.mesh_count as usize == charts.count, "xatlas returned {} meshes", info.mesh_count);
-    tracing::info!(
-        "uv: xatlas {} charts, atlas {}x{}, compute {:.2}s, pack {:.2}s",
-        info.chart_count,
-        info.width,
-        info.height,
-        (t2 - t1).as_secs_f32(),
-        (t3 - t2).as_secs_f32()
-    );
 
-    let (w, h) = (info.width as f32, info.height as f32);
-    let mut vmap = Vec::new();
+    let mut vmap: Vec<u32> = Vec::with_capacity(s.vertices.len() * 2);
     let mut faces = Vec::with_capacity(s.faces.len());
-    let mut uvs = Vec::new();
-    let mut largest = 0;
-    for i in 0..charts.count {
-        let out = atlas.mesh(i as u32);
-        largest = out.chart_faces.iter().copied().max().unwrap_or(0).max(largest);
-        let (vm, _) = charts.chart(i);
+    for c in &flat {
         let base = vmap.len() as u32;
-        vmap.extend(out.xref.iter().map(|&x| vm[x as usize]));
-        faces.extend(out.faces.iter().map(|t| t.map(|j| j + base)));
-        if w > 0.0 && h > 0.0 {
-            uvs.extend(out.uv.iter().map(|uv| [uv[0] / w, uv[1] / h]));
-        } else {
-            uvs.extend(out.uv.iter().map(|_| [0.0, 0.0]));
-        }
+        vmap.extend(&c.verts);
+        faces.extend(c.faces.iter().map(|t| t.map(|j| j + base)));
     }
-    drop(atlas);
-
+    let uvs: Vec<[f32; 2]> = packed.uvs.into_iter().flatten().collect();
     let normals_s = vertex_normals(&s);
     let vertices = vmap.par_iter().map(|&j| s.vertices[j as usize]).collect();
     let normals = vmap.par_iter().map(|&j| normals_s[j as usize]).collect();
     let vmap = vmap.into_iter().map(|j| to_input[j as usize]).collect();
     tracing::info!(
-        "uv: {} vertices, {} faces, largest xatlas chart {largest} faces, gather {:.2}s, total {:.2}s",
-        uvs.len(),
+        "uv: {} faces, {} clusters in {:.2}s, {} charts flattened in {:.2}s, packed at {:.0} texels per unit in {:.2}s",
         faces.len(),
-        t3.elapsed().as_secs_f32(),
-        t0.elapsed().as_secs_f32()
+        clusters.count,
+        (t1 - t0).as_secs_f32(),
+        flat.len(),
+        (t2 - t1).as_secs_f32(),
+        packed.scale,
+        (t3 - t2).as_secs_f32()
     );
-    Ok(UvMesh { vertices, faces, uvs, normals, vmap })
+    UvMesh { vertices, faces, uvs, normals, vmap }
+}
+
+/// [`unwrap_for`] a 4K texture.
+pub fn unwrap(mesh: &Mesh) -> UvMesh {
+    unwrap_for(mesh, 4096)
 }
 
 #[cfg(test)]
@@ -454,34 +432,12 @@ mod tests {
         assert!(a.uvs.iter().zip(&b.uvs).all(|(x, y)| x[0].to_bits() == y[0].to_bits() && x[1].to_bits() == y[1].to_bits()));
     }
 
-    /// ~1M faces: `cargo test -p trellis-mesh --release uv::tests::large -- --ignored --nocapture`.
-    /// `UV_VOXEL=<grid>` uses a voxel blob instead; `UV_NOISE` sets the per-vertex radial noise (default 5e-4 on a smooth bumpy sphere: worst case
-    /// for xatlas), `UV_CAP` sets `ChartParams::max_chart_faces`.
+    /// Smooth surfaces make few, huge charts. `cargo test -p trellis-mesh --release smooth_million -- --ignored --nocapture`
     #[test]
     #[ignore]
-    fn large() {
-        let noise = std::env::var("UV_NOISE").map(|v| v.parse().unwrap()).unwrap_or(5e-4);
-        let cap = std::env::var("UV_CAP").map(|v| v.parse().unwrap()).unwrap_or(MAX_CHART_FACES);
-        let m = match std::env::var("UV_VOXEL") {
-            Ok(g) => voxel_blob(g.parse().unwrap()),
-            Err(_) => uv_sphere(500, 1000, noise),
-        };
-        let params = ChartParams { max_chart_faces: cap, ..ChartParams::default() };
-        let t = Instant::now();
-        let c = charts::compute_charts(&m.vertices, &m.faces, &params);
-        let mut sizes: Vec<usize> = (0..c.count).map(|i| c.face_offset[i + 1] - c.face_offset[i]).collect();
-        sizes.sort_unstable_by(|a, b| b.cmp(a));
-        eprintln!("clustering: {} clusters in {:.2}s, largest {:?}", c.count, t.elapsed().as_secs_f32(), &sizes[..sizes.len().min(5)]);
-        let t = Instant::now();
-        let uv = unwrap_with(&m, &params, &ChartOptions::default(), &pack_options()).unwrap();
-        let dt = t.elapsed().as_secs_f32();
-        let (covered, overlap) = overlap_pixels(&uv, 1024);
-        eprintln!(
-            "noise {noise} cap {cap}: {} faces -> {} uv vertices in {dt:.2}s, coverage {:.1}%, overlap {overlap} px",
-            uv.faces.len(),
-            uv.vertices.len(),
-            100.0 * covered as f64 / (1024.0 * 1024.0)
-        );
-        assert!(overlap * 1000 <= covered);
+    fn smooth_million() {
+        check(&uv_sphere(500, 1000, 0.0), "smooth sphere");
+        check(&uv_sphere(500, 1000, 5e-4), "noisy sphere");
+        check(&voxel_blob(160), "voxel blob");
     }
 }

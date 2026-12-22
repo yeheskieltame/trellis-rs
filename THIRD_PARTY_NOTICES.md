@@ -5,8 +5,7 @@ This project ports or bundles work by others. Their license texts are in `licens
 | What | Where here | From | License |
 |---|---|---|---|
 | TRELLIS.2 networks, sampler, mesh post-processing (ported to Rust) | `crates/trellis-core`, `crates/trellis-mesh` | [microsoft/TRELLIS.2](https://github.com/microsoft/TRELLIS.2), Microsoft Corporation | MIT, `licenses/TRELLIS.2-MIT.txt` |
-| Mesh simplification, hole filling, UV chart clustering (ported), patched xatlas | `crates/trellis-mesh/src/{simplify,holes,uv}*`, `crates/trellis-mesh/xatlas/` | [JeffreyXiang/CuMesh](https://github.com/JeffreyXiang/CuMesh), Jianfeng Xiang | MIT, `licenses/CuMesh-MIT.txt` |
-| xatlas | `crates/trellis-mesh/xatlas/` | [jpcy/xatlas](https://github.com/jpcy/xatlas), Jonathan Young | MIT, `licenses/xatlas-MIT.txt` |
+| Mesh simplification, hole filling, UV chart clustering (ported) | `crates/trellis-mesh/src/{simplify,holes}.rs`, `crates/trellis-mesh/src/uv/charts.rs` | [JeffreyXiang/CuMesh](https://github.com/JeffreyXiang/CuMesh), Jianfeng Xiang | MIT, `licenses/CuMesh-MIT.txt` |
 | Sparse convolution layout (ported) | `crates/trellis-core/src/spconv.rs` | [JeffreyXiang/FlexGEMM](https://github.com/JeffreyXiang/FlexGEMM), Jianfeng Xiang | MIT, `licenses/FlexGEMM-MIT.txt` |
 | Pixal3D pipeline (ported) | `crates/trellis-core/src/pixal.rs` | [TencentARC/Pixal3D](https://github.com/TencentARC/Pixal3D), Tencent | MIT, `licenses/Pixal3D-MIT.txt`, `licenses/Pixal3D-NOTICE.txt` |
 | NAF upsampler (ported) and its released weights, converted to safetensors | `crates/trellis-core/src/naf.rs`, `crates/trellis-core/src/naf.safetensors` | [valeoai/NAF](https://github.com/valeoai/NAF), valeo.ai | Apache 2.0, `licenses/NAF-Apache-2.0.txt`. Changed: rewritten in Rust and computed only at the pixels that are read |

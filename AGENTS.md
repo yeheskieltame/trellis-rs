@@ -12,7 +12,7 @@ tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
   decoders, `dinov3.rs` the image encoder, `pixal.rs`/`naf.rs` the Pixal3D pipeline (`--pipeline pixal3d`), `imageops.rs` Pillow-exact resizes, `models.rs` the list
   of model files, `hub.rs` the Hugging Face cache lookup.
 - `crates/trellis-mesh`: CPU mesh side (rayon): dual-grid extraction, hole filling, BVH, remesh,
-  QEM simplification, UV unwrap (vendored xatlas via `cc`), texture bake + Telea inpaint, GLB
+  QEM simplification, UV unwrap (`uv/`: chart clustering, ARAP flattening, bitmap packing), texture bake + Telea inpaint, GLB
   writer, software preview renderer. Spec: `docs/spec-mesh-postprocess.md`.
   Beyond the original: `edit.rs` (the `edit` and `inspect` pipelines), `model.rs` (GLB/OBJ/STL
   loader), `asset.rs` (writers), `clean.rs` (weld, winding, parts, watertight repair, smooth,

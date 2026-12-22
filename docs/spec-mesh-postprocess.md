@@ -387,6 +387,9 @@ There is no duplicate-face, degenerate or manifold cleanup in the remesh branch 
   - Per chart, chart vertices = unique `(chart, vertex)` pairs in ascending order: `chart_vmap` gives global vertex ids, `chart_vertex_offset` the per-chart ranges.
   - Chart faces use new global ids; subtract `chart_vertex_offset[i]` for local ids (`cumesh.py:454`).
 
+> Our port replaces step (c) with its own flattening and packing (`uv/flatten.rs`, `uv/pack.rs`):
+> fewer charts, more texels in use, no C++. Compare with `examples/uv_quality.rs`.
+
 **(c) xatlas per chart** (`cumesh.py:451-474`, binding `CuMesh/third_party/xatlas/binding.cpp`):
 - xatlas is **vendored upstream xatlas (jpcy, 2020 API) with the namespace renamed to `cumesh_xatlas`**: `third_party/xatlas/xatlas.cpp`, 10043 lines, MIT.
 - Each CuMesh chart `i` is added as a **separate xatlas mesh**, with positions `S.v[chart_vmap_i]` and local faces. No normals or UVs are given.

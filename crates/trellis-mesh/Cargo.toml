@@ -15,8 +15,5 @@ image.workspace = true
 bytemuck.workspace = true
 rustc-hash = "2"
 
-[build-dependencies]
-cc = "1"
-
 [lints]
 workspace = true

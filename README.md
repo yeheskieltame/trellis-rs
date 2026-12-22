@@ -124,7 +124,7 @@ JSON fields, error codes, MCP tools and setup for Claude Code, Codex and OpenCod
 | Crate | What it does |
 |---|---|
 | `crates/trellis-core` | The networks on the GPU through [mlx-rs](https://github.com/oxideai/mlx-rs): DINOv3, BiRefNet, the flow transformers, sparse decoders, fused Metal kernels |
-| `crates/trellis-mesh` | The mesh side on the CPU with rayon: extraction, remesh, simplification, UV unwrap (xatlas), texture bake, cleanup, GLB writer, preview renderer. No GPU code, builds anywhere |
+| `crates/trellis-mesh` | The mesh side on the CPU with rayon: extraction, remesh, simplification, UV unwrap, texture bake, cleanup, GLB writer, preview renderer. No GPU code, builds anywhere |
 | `crates/trellis-cli` | The `trellis` binary: CLI, MCP server, Studio |
 
 MLX comes prebuilt from its official release, so building needs no Metal toolchain. `parity/` holds the
