@@ -1,0 +1,60 @@
+# Working on this repo (for coding agents)
+
+Native Rust port of Microsoft TRELLIS.2 (image to textured 3D) for Apple Silicon. To *use* the
+tool, read `skills/trellis-3d/SKILL.md`. This file is for changing the code.
+
+## Layout
+
+- `crates/trellis-core`: neural networks on the GPU through `mlx-rs` (MLX 0.32.2, its official
+  prebuilt release unpacked in `.mlx-dist` by `scripts/setup.sh`, linked through the patched `vendor/mlx-sys`; never edit vendor/).
+  `pipeline.rs` orchestrates (`512` and `1024_cascade`), `flow.rs` is the DiT shared by all three
+  flows, `kernels.rs` holds fused Metal kernels, `slat_decoder.rs`/`spconv.rs`/`sparse.rs` the sparse
+  decoders, `dinov3.rs` the image encoder, `pixal.rs`/`naf.rs` the Pixal3D pipeline (`--pipeline pixal3d`), `imageops.rs` Pillow-exact resizes, `models.rs` the list
+  of model files, `hub.rs` the Hugging Face cache lookup.
+- `crates/trellis-mesh`: CPU mesh side (rayon): dual-grid extraction, hole filling, BVH, remesh,
+  QEM simplification, UV unwrap (vendored xatlas via `cc`), texture bake + Telea inpaint, GLB
+  writer, software preview renderer. Spec: `docs/spec-mesh-postprocess.md`.
+  Beyond the original: `edit.rs` (the `edit` and `inspect` pipelines), `model.rs` (GLB/OBJ/STL
+  loader), `asset.rs` (writers), `clean.rs` (weld, winding, parts, watertight repair, smooth,
+  mirror, report), `hidden.rs` (faces never seen from outside), `transfer.rs` (bakes colour, normal
+  and occlusion maps from one mesh to another).
+- `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
+  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `ui.rs`
+  (local server of Trellis Studio; the page is `ui/index.html` and `ui/viewer.js`, built into the
+  binary).
+- `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
+  other models (Hunyuan3D, `reference/.venv-hunyuan`); scoring is `examples/compare_shape.rs`, pictures are Jolteon.
+- `parity/`: Python not needed to build or run: PyTorch golden-output scripts (`reference/.venv`, original code in `reference/`);
+  matching Rust checks are `crates/trellis-core/examples/parity_*.rs`.
+
+## Rules
+
+- Every change to a network must keep parity with the original. Run the relevant
+  `parity/ref_*.py` and `examples/parity_*` pair; fp32 results agree to ~1e-6 relative today.
+- The raw decoder mesh winds its faces by axis, not by side: never trust its normals
+  (`transfer::Source::new(.., oriented: false)`).
+- `clean::make_watertight` relies on every step keeping each edge balanced (walked as often one way
+  as the other). Deleting single faces breaks that; collapse or flip instead.
+- Call `trellis_core::init()` first in every binary or example (turns off MLX's TF32 matmuls).
+- The owner wants low CPU load: build and run heavy things with `nice -n 10`, keep PyTorch at
+  2 threads, and say before a long GPU run how long it will take.
+- mlx-rs: ops between bf16/f16 arrays and f32 scalars promote to f32 (use `nn::scalar`);
+  `use mlx_rs::ops::indexing::IndexOp` for indexing; custom kernels only run on the GPU.
+- Keep the CLI/MCP contract stable: JSON field names, error codes and exit codes are documented in
+  the skill and relied on by agents.
+
+- `cargo fmt` (wide style, `rustfmt.toml`) and `cargo clippy --workspace --release --all-targets -- -D warnings`
+  must be clean; CI runs both. Allowed lints are listed with their reason in the root `Cargo.toml`.
+- Third-party code keeps its notice: add new ports or bundled files to `THIRD_PARTY_NOTICES.md` and their
+  license text to `licenses/`.
+- Binaries find MLX through rpaths relative to themselves (`.cargo/config.toml`); keep machine paths out
+  of the repo.
+
+## Commands
+
+```sh
+cargo build --release                       # target/release/trellis
+cargo test -p trellis-mesh --release        # mesh unit tests
+./target/release/examples/parity_flow       # after: reference/.venv/bin/python parity/ref_flow.py
+scripts/setup.sh                            # fresh machine: MLX, build, link ~/.local/bin/trellis
+```

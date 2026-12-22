@@ -1,0 +1,31 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  mesh:
+    # The mesh crate has no GPU code: test it on Linux, where runners are quick.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo test -p trellis-mesh --release
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/setup.sh
+      - run: cargo clippy --workspace --release --all-targets -- -D warnings
+      - run: cargo test -p trellis-cli --release
+      - run: ~/.local/bin/trellis doctor --json | head -c 400

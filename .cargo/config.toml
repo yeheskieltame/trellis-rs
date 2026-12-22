@@ -1,0 +1,13 @@
+# MLX comes prebuilt from its official release, in .mlx-dist (see scripts/setup.sh),
+# so no Metal compiler is needed to build.
+[env]
+MLX_SYSTEM_DIR = { value = ".mlx-dist/mlx", relative = true }
+
+# Binaries find libmlx.dylib (and mlx.metallib next to it) relative to themselves:
+# target/<profile>/trellis is two levels below the repo, examples and tests three.
+[target.aarch64-apple-darwin]
+rustflags = [
+  "-C", "link-arg=-Wl,-rpath,@executable_path",
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../.mlx-dist/mlx/lib",
+  "-C", "link-arg=-Wl,-rpath,@executable_path/../../../.mlx-dist/mlx/lib",
+]

@@ -1,0 +1,22 @@
+[package]
+name = "trellis-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TRELLIS.2 mesh extraction, cleanup, UV unwrap, PBR baking and GLB export"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+image.workspace = true
+bytemuck.workspace = true
+rustc-hash = "2"
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

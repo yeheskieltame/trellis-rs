@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f7f5">
+<link rel="icon" href="data:,">
+<title>Trellis Studio, make and clean up 3D models</title>
+<style>
+  :root { color-scheme: light; --paper:#f7f7f5; --ink:#161715; --muted:#64665f; --line:#dcddd7; --blue:#3668e8; --sky:#e6edfc; --peach:#fbe9dc; --stage:#eceeef; --bad:#a63a1e; }
+  * { box-sizing:border-box }
+  html, body { height:100% }
+  body { margin:0; background:var(--paper); color:var(--ink); font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; letter-spacing:-.005em }
+  button, input, select { font:inherit; letter-spacing:inherit; color:inherit }
+  button { cursor:pointer }
+  :focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+  [hidden] { display:none !important }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 372px; height:100dvh }
+  .stage { position:relative; background:var(--stage); min-height:0; overflow:hidden }
+  .stage canvas { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:grab }
+  .stage canvas:active { cursor:grabbing }
+  .name { position:absolute; left:24px; top:20px; margin:0; font-size:18px; font-weight:620; letter-spacing:-.025em; pointer-events:none }
+  .look { position:absolute; right:20px; top:16px; display:flex; gap:8px; align-items:center; z-index:2 }
+  .pill.quiet { background:none; color:var(--muted) }
+  .seg { display:flex; background:#fff; border-radius:99px; padding:3px }
+  .seg button, .pill { border:0; background:#fff; border-radius:99px; padding:7px 14px; min-height:36px }
+  .seg button[aria-pressed=true], .pill[aria-pressed=true] { background:var(--ink); color:#fff }
+  .welcome { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; text-align:center; padding:24px; cursor:pointer }
+  .welcome h2 { margin:0; font-size:clamp(28px,3.4vw,44px); line-height:1.06; letter-spacing:-.035em; font-weight:600; max-width:15em }
+  .welcome p { margin:14px 0 24px; color:var(--muted); max-width:34em }
+  .dragging .stage { box-shadow:inset 0 0 0 3px var(--blue) }
+  .versions { position:absolute; left:20px; right:410px; bottom:18px; display:flex; gap:8px; overflow-x:auto; padding:2px }
+  .versions button { flex:none; border:0; background:#fff; border-radius:14px; padding:9px 15px; text-align:left; line-height:1.35 }
+  .versions button[aria-pressed=true] { background:var(--ink); color:#fff }
+  .versions small { display:block; opacity:.72; font-size:12.5px }
+  aside { display:flex; flex-direction:column; min-height:0; background:var(--paper) }
+  .scroll { overflow-y:auto; flex:1; padding:22px 26px 28px }
+  h3 { margin:30px 0 12px; font-size:16px; font-weight:620; letter-spacing:-.02em }
+  .scroll > :not([hidden]):not(:not([hidden]) ~ *) > h3:first-child { margin-top:0 }
+  .hero { font-size:46px; line-height:1; font-weight:590; letter-spacing:-.04em; font-variant-numeric:tabular-nums }
+  .hero + p { margin:6px 0 0; color:var(--muted) }
+  .advice { list-style:none; margin:16px 0 0; padding:0; display:grid; gap:10px }
+  .advice li { display:flex; gap:12px; justify-content:space-between; align-items:center; background:var(--peach); border-radius:14px; padding:10px 10px 10px 14px }
+  .advice li.good { background:var(--sky); padding-right:14px }
+  .advice button { flex:none; border:0; border-radius:99px; background:#fff; padding:6px 13px; min-height:34px; font-weight:560 }
+  label.row, .row { display:flex; justify-content:space-between; align-items:center; gap:14px; min-height:42px }
+  .row small { display:block; color:var(--muted); font-size:12.5px; line-height:1.35 }
+  .row input[type=checkbox] { flex:none; width:20px; height:20px; accent-color:var(--blue); margin:0 }
+  select, input[type=number] { background:#fff; border:1px solid var(--line); border-radius:11px; padding:8px 11px; min-height:38px; width:152px; flex:none }
+  input[type=range] { accent-color:var(--blue); width:152px }
+  .chips { display:flex; gap:6px; margin:4px 0 8px; flex-wrap:wrap }
+  .chips button { border:1px solid var(--line); background:#fff; border-radius:99px; padding:5px 12px; min-height:34px }
+  .foot { padding:16px 26px 20px; display:grid; gap:10px }
+  .btn { border:0; border-radius:99px; min-height:50px; padding:0 24px; background:var(--blue); color:#fff; font-weight:600; width:100%; display:inline-flex; align-items:center; justify-content:center; text-decoration:none }
+  .btn:disabled { background:#c9ccd1; color:#4e5157; cursor:not-allowed; pointer-events:none }
+  .btn.dark { background:var(--ink) }
+  .btn.line { background:none; color:var(--ink); border:1px solid #bfc1ba }
+  .btn-tip { position:relative; display:block; border-radius:99px }
+  .btn-tip.off { cursor:not-allowed }
+  .btn-tip.off:is(:hover,:focus,:focus-within)::after { content:attr(data-tip); position:absolute; left:50%; bottom:calc(100% + 8px); transform:translateX(-50%); background:var(--ink); color:#fff; border-radius:10px; padding:8px 12px; width:max-content; max-width:300px; font-size:13px; line-height:1.4; z-index:5 }
+  .files { list-style:none; margin:0; padding:0 }
+  .files a { display:flex; justify-content:space-between; gap:12px; min-height:40px; align-items:center; color:var(--ink); text-underline-offset:3px }
+  .files span { color:var(--muted); white-space:nowrap }
+  .photo { width:100%; height:210px; object-fit:contain; background:#fff; border-radius:16px; display:block; margin-bottom:12px }
+  .toast { position:fixed; right:396px; bottom:24px; width:min(360px,calc(100vw - 32px)); background:#fff; border-radius:18px; padding:15px 18px; box-shadow:0 10px 34px rgb(22 23 21 / .18); display:flex; gap:13px; z-index:10 }
+  .toast i { flex:none; width:24px; height:24px; border-radius:50%; background:var(--sky); margin-top:1px; display:grid; place-items:center; font-style:normal; font-size:13px; font-weight:700 }
+  .toast.busy i { border:3px solid var(--sky); border-top-color:var(--blue); background:none; animation:spin 1s linear infinite }
+  .toast.error i { background:var(--peach); color:var(--bad) }
+  .toast div { flex:1; min-width:0 }
+  .toast strong { display:block; font-weight:600 }
+  .toast p { margin:2px 0 0; color:var(--muted); overflow-wrap:anywhere }
+  .toast button { border:0; background:none; align-self:start; padding:2px 4px; min-height:28px; color:var(--muted) }
+  progress { width:100%; height:8px; margin-top:8px; accent-color:var(--blue) }
+  @keyframes spin { to { transform:rotate(1turn) } }
+  @media (prefers-reduced-motion:reduce) { .toast.busy i { animation:none } }
+  @media (max-width:860px) {
+    main { display:block; height:auto }
+    .stage { height:64dvh; min-height:340px }
+    .scroll { overflow:visible; padding:22px 18px }
+    .foot { position:sticky; bottom:0; background:var(--paper); padding:12px 18px; grid-auto-flow:column; grid-auto-columns:1fr }
+    .name { left:18px; top:14px }
+    .look { right:auto; left:12px; top:48px; flex-wrap:wrap }
+    .versions { left:12px; right:12px; bottom:12px }
+    .toast { right:16px; bottom:auto; top:16px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section class="stage" aria-label="3D view">
+    <canvas id="canvas" tabindex="0" aria-label="3D model. Drag to turn, scroll to zoom, Shift and drag to pan, double click to go back to the start."></canvas>
+    <h1 class="name">Trellis Studio</h1>
+    <div class="look">
+      <div class="seg" id="modes" role="group" aria-label="Display" hidden>
+        <button type="button" data-mode="0" aria-pressed="true">Texture</button>
+        <button type="button" data-mode="1" aria-pressed="false">Shape</button>
+        <button type="button" data-mode="2" aria-pressed="false">Normals</button>
+      </div>
+      <button type="button" class="pill" id="wire" aria-pressed="false" hidden>Polygons</button>
+      <button type="button" class="pill quiet" id="lang"></button>
+    </div>
+    <label class="welcome" id="welcome" for="file">
+      <h2>Drop a photo or a 3D model here.</h2>
+      <p>A photo becomes a 3D model. GLB, OBJ and STL models open right away for cleanup. Everything runs on this computer.</p>
+      <span class="btn dark" style="width:auto">Choose a file</span>
+    </label>
+    <div class="versions" id="versions" role="group" aria-label="Versions" hidden></div>
+  </section>
+  <input type="file" id="file" multiple accept=".png,.jpg,.jpeg,.webp,.glb,.obj,.stl,.mtl" style="position:fixed;left:-99px;width:1px;height:1px;opacity:0" aria-label="Choose a photo or model">
+
+  <aside>
+    <div class="scroll">
+      <section id="photoPanel" hidden>
+        <h3>Make from a photo</h3>
+        <img class="photo" id="photo" alt="The chosen photo" width="320" height="210">
+        <label class="row"><span>Quality<small id="qualityNote"></small></span>
+          <select id="pipeline"><option value="1024_cascade">High</option><option value="512">Fast</option></select></label>
+      </section>
+
+      <section id="state" hidden>
+        <h3>Model health</h3>
+        <div class="hero" id="faces"></div>
+        <p id="facts"></p>
+        <ul class="advice" id="advice"></ul>
+      </section>
+
+      <form id="tools" autocomplete="off">
+        <h3>Polygon count</h3>
+        <label class="row"><span>Triangles<small>Empty keeps it as it is</small></span><input type="number" id="target" min="4" max="5000000" step="1" inputmode="numeric"></label>
+        <div class="chips" id="chips">
+          <button type="button" data-faces="5000"></button><button type="button" data-faces="20000"></button><button type="button" data-faces="50000"></button><button type="button" data-faces="200000"></button>
+        </div>
+        <label class="row"><span>Levels of detail<small>Each has half the triangles of the one before</small></span>
+          <select id="lods"><option value="0">No</option><option value="1">1 level</option><option value="2">2 levels</option><option value="3">3 levels</option><option value="4">4 levels</option></select></label>
+
+        <h3>Clean up</h3>
+        <label class="row"><span>Clean the mesh<small>Weld points, drop broken faces and dust</small></span><input type="checkbox" id="clean" checked></label>
+        <label class="row"><span>Remove parts that are never seen</span><input type="checkbox" id="remove_hidden"></label>
+        <label class="row"><span>Close small holes</span><input type="checkbox" id="fill_holes"></label>
+        <label class="row"><span>Rebuild as one closed skin<small>For 3D printing, the old topology is lost</small></span>
+          <select id="remesh"><option value="">No</option><option value="128">Coarse</option><option value="256">Medium</option><option value="512">Fine</option></select></label>
+
+        <h3>Shape</h3>
+        <label class="row"><span>Smooth<small id="smoothNote">No</small></span><input type="range" id="smooth" min="0" max="30" value="0"></label>
+        <label class="row"><span>Mirror</span>
+          <select id="mirror"><option value="">No</option><option value="x">+X side</option><option value="-x">-X side</option><option value="y">+Y side</option><option value="-y">-Y side</option><option value="z">+Z side</option><option value="-z">-Z side</option></select></label>
+        <label class="row"><span>Longest side (metres)<small>Empty keeps it as it is</small></span><input type="number" id="size" min="0.001" step="any" inputmode="decimal"></label>
+        <label class="row"><span>Put on the floor</span><input type="checkbox" id="ground"></label>
+
+        <h3>Texture and output</h3>
+        <label class="row"><span>Normal map<small>Fine detail stays visible on a light mesh</small></span><input type="checkbox" id="normal_map"></label>
+        <label class="row"><span>Ambient occlusion</span><input type="checkbox" id="occlusion"></label>
+        <label class="row"><span>Texture size</span>
+          <select id="texture_size"><option value="">As the source</option><option>512</option><option>1024</option><option>2048</option><option>4096</option></select></label>
+        <label class="row"><span>Format</span><select id="format"><option value="glb">GLB</option><option value="obj">OBJ</option><option value="stl">STL</option></select></label>
+      </form>
+
+      <section id="filesPanel" hidden>
+        <h3>Download this version</h3>
+        <ul class="files" id="files"></ul>
+      </section>
+    </div>
+    <div class="foot">
+      <span class="btn-tip off" id="goTip" data-tip="Open a photo or model first" tabindex="0"><button type="button" class="btn" id="go" disabled>Apply</button></span>
+      <button type="button" class="btn line" id="another" hidden>Open another file</button>
+    </div>
+  </aside>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <i id="toastIcon" aria-hidden="true"></i>
+  <div><strong id="toastTitle"></strong><p id="toastText"></p><progress id="bar" max="100" hidden></progress></div>
+  <button type="button" id="toastClose" aria-label="Close message">Close</button>
+</div>
+
+<script type="module">
+import { Viewer } from '/viewer.js';
+const $ = id => document.getElementById(id);
+
+// English is the source text; Indonesian is looked up by it. Server messages are translated the same way.
+const ID = {
+  'Trellis Studio, make and clean up 3D models': 'Trellis Studio, buat dan rapikan model 3D',
+  '3D view': 'Tampilan 3D',
+  '3D model. Drag to turn, scroll to zoom, Shift and drag to pan, double click to go back to the start.': 'Model 3D. Seret untuk memutar, gulir untuk memperbesar, Shift dan seret untuk menggeser, klik dua kali untuk kembali ke awal.',
+  'Display': 'Cara tampil', 'Texture': 'Tekstur', 'Shape': 'Bentuk', 'Normals': 'Normal', 'Polygons': 'Poligon',
+  'Drop a photo or a 3D model here.': 'Taruh foto atau model 3D di sini.',
+  'A photo becomes a 3D model. GLB, OBJ and STL models open right away for cleanup. Everything runs on this computer.': 'Foto dibuat jadi model 3D. Model GLB, OBJ, atau STL langsung dibuka untuk dirapikan. Semuanya dikerjakan di komputer ini.',
+  'Choose a file': 'Pilih file', 'Versions': 'Versi', 'Choose a photo or model': 'Pilih foto atau model',
+  'Make from a photo': 'Buat dari foto', 'The chosen photo': 'Foto yang dipilih', 'Quality': 'Kualitas', 'High': 'Tinggi', 'Fast': 'Cepat',
+  'Model health': 'Kondisi model', 'Polygon count': 'Jumlah poligon', 'Triangles': 'Segitiga', 'Empty keeps it as it is': 'Kosong berarti tetap',
+  'Levels of detail': 'Versi jarak jauh', 'Each has half the triangles of the one before': 'Tiap versi separuh dari sebelumnya',
+  'No': 'Tidak', '1 level': '1 versi', '2 levels': '2 versi', '3 levels': '3 versi', '4 levels': '4 versi',
+  'Clean up': 'Rapikan', 'Clean the mesh': 'Bersihkan mesh', 'Weld points, drop broken faces and dust': 'Sambung titik, buang muka rusak dan serpihan',
+  'Remove parts that are never seen': 'Buang bagian yang tidak terlihat', 'Close small holes': 'Tutup lubang kecil',
+  'Rebuild as one closed skin': 'Bangun ulang jadi kulit tertutup', 'For 3D printing, the old topology is lost': 'Untuk cetak 3D, topologi lama hilang',
+  'Coarse': 'Kasar', 'Medium': 'Sedang', 'Fine': 'Halus', 'Smooth': 'Haluskan', 'Mirror': 'Cerminkan',
+  '+X side': 'Sisi +X', '-X side': 'Sisi -X', '+Y side': 'Sisi +Y', '-Y side': 'Sisi -Y', '+Z side': 'Sisi +Z', '-Z side': 'Sisi -Z',
+  'Longest side (metres)': 'Sisi terpanjang (meter)', 'Put on the floor': 'Taruh di lantai', 'Texture and output': 'Tekstur dan hasil',
+  'Fine detail stays visible on a light mesh': 'Detail halus tetap kelihatan di mesh ringan', 'Ambient occlusion': 'Bayangan celah',
+  'Texture size': 'Ukuran tekstur', 'As the source': 'Ikut asli', 'Download this version': 'Unduh versi ini',
+  'Open a photo or model first': 'Buka foto atau model dulu', 'Apply': 'Terapkan', 'Open another file': 'Buka file lain',
+  'Close message': 'Tutup pesan', 'Close': 'Tutup',
+  'Reading the photo': 'Membaca foto', 'Laying out the structure': 'Menyusun struktur', 'Shaping': 'Membentuk', 'Sharpening the shape': 'Menajamkan bentuk',
+  'Colouring': 'Mewarnai', 'Decoding': 'Membuka hasil', 'Making the mesh and textures': 'Membuat mesh dan tekstur',
+  'Sharpest detail, takes minutes': 'Detail paling tajam, hitungan menit', 'About one to two minutes, less detail': 'Sekitar satu sampai dua menit, detail lebih sedikit',
+  'The 3D view cannot open': 'Tampilan 3D tidak bisa dibuka', 'This browser has no WebGL2': 'Browser ini tidak mendukung WebGL2',
+  'The Trellis server does not answer. Run "trellis ui" again.': 'Server Trellis tidak menjawab. Jalankan lagi "trellis ui".',
+  'Request failed': 'Permintaan gagal', 'Showing the model': 'Menampilkan model',
+  '{0} is ready': '{0} siap', 'Not read: {0}': 'Tidak ikut terbaca: {0}', 'Done in {0} seconds': 'Selesai dalam {0} detik', '{0} failed': '{0} gagal',
+  'Option set': 'Pilihan diatur', 'Press Apply to run it': 'Tekan Terapkan untuk menjalankannya',
+  '{0} triangles are never seen': '{0} segitiga tidak pernah terlihat', 'Remove': 'Buang', '{0} holes': '{0} lubang',
+  'Broken or flipped faces': 'Ada muka rusak atau terbalik', 'Clean': 'Bersihkan', 'Heavy for games and the web': 'Berat untuk game dan web', 'Lighten': 'Ringankan',
+  'Closed and watertight, ready to 3D print': 'Tertutup rapat, bisa dicetak 3D',
+  'triangles, {0} points, {1} parts. Size {2} m': 'segitiga, {0} titik, {1} bagian. Ukuran {2} m', 'triangles, {0} points, one part. Size {2} m': 'segitiga, {0} titik, 1 bagian. Ukuran {2} m', ', texture {0} px': ', tekstur {0} px', ', no texture': ', tanpa tekstur',
+  '{0} triangles': '{0} segitiga', 'This version cannot open': 'Versi ini tidak bisa dibuka', 'Wait for the running job': 'Tunggu proses yang sedang berjalan',
+  'Make 3D model': 'Buat model 3D', 'Cannot open the file yet': 'Belum bisa membuka file', 'Opening {0}': 'Membuka {0}', 'Original': 'Asli', 'Edit {0}': 'Edit {0}',
+  'File type not supported': 'File tidak didukung', 'Use PNG, JPG, WebP, GLB, OBJ or STL': 'Pakai PNG, JPG, WebP, GLB, OBJ, atau STL',
+  'Photo too large': 'Foto terlalu besar', '20 MB at most': 'Maksimal 20 MB', 'Making the 3D model': 'Membuat model 3D', 'Applying': 'Menerapkan', '{0} passes': '{0} kali',
+  'This request did not come from Trellis Studio': 'Permintaan ini bukan dari Trellis Studio', 'File too large, 512 MB at most': 'File terlalu besar, maksimal 512 MB',
+  'Another job is running, wait until it is done': 'Masih ada proses yang berjalan, tunggu sampai selesai', 'Job not found': 'Proses tidak ditemukan',
+  'Model not found': 'Model tidak ditemukan', 'File not found': 'File tidak ditemukan', 'the job stopped on an internal error': 'proses berhenti karena kesalahan di dalam program',
+  'Choose an image first': 'Pilih gambar terlebih dahulu', 'Images can be 20 MB at most': 'Ukuran gambar maksimal 20 MB', 'The image must be PNG, JPG or WebP': 'Gambar harus PNG, JPG, atau WebP',
+  'Generation stopped before it finished': 'Proses generate berhenti sebelum selesai', 'Choose a GLB, OBJ or STL file': 'Pilih file GLB, OBJ, atau STL', 'Open a model first': 'Buka model dulu',
+};
+let lang = localStorage.getItem('lang') || (navigator.language.toLowerCase().startsWith('id') ? 'id' : 'en');
+const t = (s, ...a) => ((lang === 'id' && ID[s]) || s).replace(/\{(\d)\}/g, (_, i) => a[i]);
+const locale = () => (lang === 'id' ? 'id-ID' : 'en-US');
+const num = n => Math.round(n).toLocaleString(locale());
+const mb = b => (b / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 }) + ' MB';
+const STAGES = { encode: 'Reading the photo', structure: 'Laying out the structure', shape: 'Shaping', 'shape 1024': 'Sharpening the shape', texture: 'Colouring', decode: 'Decoding', export: 'Making the mesh and textures' };
+const NOTES = { '1024_cascade': 'Sharpest detail, takes minutes', 512: 'About one to two minutes, less detail' };
+let photo = null, busy = false, current = null, viewer = null;
+const versions = [];
+
+// Static text: remember each node's English once, then show it in the chosen language.
+const source = new Map();
+function translate() {
+  document.documentElement.lang = lang;
+  document.title = t('Trellis Studio, make and clean up 3D models');
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) {
+    const key = source.get(n) ?? n.nodeValue.trim();
+    if (!(key in ID)) continue;
+    source.set(n, key);
+    n.nodeValue = n.nodeValue.replace(n.nodeValue.trim(), t(key));
+  }
+  for (const [attr, keep] of [['aria-label', 'srcLabel'], ['alt', 'srcAlt']])
+    for (const el of document.querySelectorAll(`[${attr}]`)) el.setAttribute(attr, t(el.dataset[keep] ??= el.getAttribute(attr)));
+  $('lang').textContent = lang === 'id' ? 'English' : 'Bahasa Indonesia';
+  $('lang').lang = lang === 'id' ? 'en' : 'id';
+  $('chips').querySelectorAll('button').forEach(b => { b.textContent = num(+b.dataset.faces); });
+  $('smooth').oninput();
+}
+$('lang').onclick = () => { lang = lang === 'id' ? 'en' : 'id'; localStorage.setItem('lang', lang); translate(); refresh(); };
+
+try { viewer = new Viewer($('canvas')); } catch (e) { toast('error', t('The 3D view cannot open'), t(e.message)); }
+window.studio = { viewer, versions };
+
+function toast(kind, title, text = '', percent = null) {
+  $('toast').hidden = false; $('toast').className = 'toast ' + kind;
+  $('toastIcon').textContent = { ok: '✓', error: '!' }[kind] || '';
+  $('toastTitle').textContent = title; $('toastText').textContent = text; $('toastText').hidden = !text;
+  $('bar').hidden = percent === null; if (percent !== null) $('bar').value = percent;
+  $('toastClose').hidden = kind === 'busy';
+  clearTimeout(toast.timer);
+  if (kind === 'ok') toast.timer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+}
+$('toastClose').onclick = () => { $('toast').hidden = true; };
+
+async function ask(url, init) {
+  let r;
+  try { r = await fetch(url, init); } catch { throw new Error(t('The Trellis server does not answer. Run "trellis ui" again.')); }
+  if (!r.ok) throw new Error(t((await r.json().catch(() => ({}))).error || 'Request failed'));
+  return r;
+}
+
+async function job(title, url, init, label) {
+  if (busy) return;
+  busy = true; refresh(); toast('busy', title);
+  try {
+    const { id } = await (await ask(url, init)).json();
+    let state;
+    const since = Date.now();
+    while ((state = await (await ask('/api/jobs/' + id)).json()).status === 'running') {
+      const p = state.progress;
+      if (p?.stage) toast('busy', title, `${t(STAGES[p.stage] || p.stage)}, ${Math.round(p.percent)}%`, p.percent);
+      await new Promise(r => setTimeout(r, Date.now() - since < 4000 ? 200 : 1000));
+    }
+    if (state.status === 'error') throw new Error(t(state.error));
+    toast('busy', title, t('Showing the model'));
+    versions.push({ ...state, label }); photo = null;
+    await show(versions.length - 1);
+    const extra = state.inspection.not_supported;
+    toast('ok', t('{0} is ready', label()), extra.length ? t('Not read: {0}', extra.join(', ')) : state.seconds ? t('Done in {0} seconds', state.seconds.toLocaleString(locale(), { maximumFractionDigits: 1 })) : '');
+  } catch (e) { toast('error', t('{0} failed', title), e.message); }
+  busy = false; refresh();
+}
+
+async function show(i) {
+  const v = versions[i];
+  const data = await (await ask('/view/' + v.id)).arrayBuffer();
+  viewer?.load(data);
+  if (current === null) viewer?.home();
+  current = i; refresh();
+}
+
+function advice(m, i) {
+  const li = (text, button, act) => {
+    const el = document.createElement('li'), span = document.createElement('span');
+    span.textContent = text; el.append(span);
+    if (button) { const b = document.createElement('button'); b.type = 'button'; b.textContent = button; b.onclick = () => { act(); toast('ok', t('Option set'), t('Press Apply to run it')); }; el.append(b); }
+    else el.className = 'good';
+    return el;
+  };
+  const out = [];
+  if (i.hidden_faces * 100 > m.faces) out.push(li(t('{0} triangles are never seen', num(i.hidden_faces)), t('Remove'), () => { $('remove_hidden').checked = true; }));
+  if (m.holes) out.push(li(t('{0} holes', num(m.holes)), t('Close'), () => { $('fill_holes').checked = true; }));
+  if (m.degenerate_faces + m.duplicate_faces + m.flipped_edges) out.push(li(t('Broken or flipped faces'), t('Clean'), () => { $('clean').checked = true; }));
+  if (m.faces > 200000) out.push(li(t('Heavy for games and the web'), t('Lighten'), () => { $('target').value = 20000; $('normal_map').checked = true; }));
+  if (m.watertight) out.push(li(t('Closed and watertight, ready to 3D print')));
+  return out;
+}
+
+function refresh() {
+  const v = versions[current], open = !!v && !photo;
+  $('welcome').hidden = !!v || !!photo;
+  $('modes').hidden = $('wire').hidden = !v; $('versions').hidden = !versions.length; $('another').hidden = !v && !photo;
+  $('photoPanel').hidden = !photo; $('tools').hidden = !!photo; $('state').hidden = !open; $('filesPanel').hidden = !open;
+  if (open) {
+    const i = v.inspection, m = i.mesh, s = i.size.map(x => x.toLocaleString(locale(), { maximumFractionDigits: 2 }));
+    $('faces').textContent = num(m.faces);
+    $('facts').textContent = t(m.parts === 1 ? 'triangles, {0} points, one part. Size {2} m' : 'triangles, {0} points, {1} parts. Size {2} m', num(m.vertices), num(m.parts), s.join(' × ')) + (i.textures ? t(', texture {0} px', i.texture_size) : t(', no texture')) + '.';
+    $('advice').replaceChildren(...advice(m, i));
+    $('files').replaceChildren(...v.files.map(f => {
+      const li = document.createElement('li'), a = document.createElement('a'), s = document.createElement('span');
+      a.href = `/files/${v.id}/${encodeURIComponent(f.name)}`; a.download = f.name; a.textContent = f.name;
+      s.textContent = (f.faces ? t('{0} triangles', num(f.faces)) + ', ' : '') + mb(f.bytes); a.append(s); li.append(a); return li;
+    }));
+  }
+  $('versions').replaceChildren(...versions.map((x, i) => {
+    const b = document.createElement('button'), s = document.createElement('small');
+    b.type = 'button'; b.textContent = x.label(); s.textContent = t('{0} triangles', num(x.inspection.mesh.faces)); b.append(s);
+    b.setAttribute('aria-pressed', i === current && !photo);
+    b.onclick = () => { photo = null; show(i).catch(e => toast('error', t('This version cannot open'), e.message)); };
+    return b;
+  }));
+  const reason = busy ? t('Wait for the running job') : photo || v ? '' : t('Open a photo or model first');
+  $('go').disabled = !!reason; $('go').textContent = photo ? t('Make 3D model') : t('Apply');
+  $('goTip').className = 'btn-tip' + (reason ? ' off' : ''); $('goTip').dataset.tip = reason;
+  reason ? $('goTip').tabIndex = 0 : $('goTip').removeAttribute('tabindex');
+  $('qualityNote').textContent = t(NOTES[$('pipeline').value]);
+}
+
+function take(list) {
+  const files = [...list];
+  if (!files.length) return;
+  if (busy) return toast('error', t('Cannot open the file yet'), t('Wait for the running job'));
+  const model = files.find(f => /\.(glb|obj|stl)$/i.test(f.name));
+  if (model) {
+    const form = new FormData();
+    files.forEach(f => form.append('files', f, f.name));
+    versions.length = 0; current = null; photo = null;
+    return job(t('Opening {0}', model.name), '/api/open', { method: 'POST', body: form }, () => t('Original'));
+  }
+  const image = files.find(f => /\.(png|jpe?g|webp)$/i.test(f.name));
+  if (!image) return toast('error', t('File type not supported'), t('Use PNG, JPG, WebP, GLB, OBJ or STL'));
+  if (image.size > 20 * 1024 * 1024) return toast('error', t('Photo too large'), t('20 MB at most'));
+  photo = image; URL.revokeObjectURL($('photo').src); $('photo').src = URL.createObjectURL(image); $('toast').hidden = true; refresh();
+}
+
+function options() {
+  const o = { clean: $('clean').checked, remove_hidden: $('remove_hidden').checked, smooth: +$('smooth').value, lods: +$('lods').value, normal_map: $('normal_map').checked, occlusion: $('occlusion').checked, ground: $('ground').checked };
+  if ($('fill_holes').checked) o.fill_holes = 0.1;
+  for (const id of ['remesh', 'texture_size', 'size']) if ($(id).value) o[id] = +$(id).value;
+  if ($('target').value) o.faces = +$('target').value;
+  if ($('mirror').value) o.mirror = $('mirror').value;
+  return o;
+}
+
+$('go').onclick = () => {
+  if (photo) {
+    const form = new FormData(); form.append('image', photo, photo.name); form.append('pipeline', $('pipeline').value);
+    versions.length = 0; current = null;
+    return job(t('Making the 3D model'), '/api/generate', { method: 'POST', body: form }, () => t('Original'));
+  }
+  if (!$('tools').reportValidity()) return;
+  const n = versions.length;
+  job(t('Applying'), '/api/edit', { method: 'POST', body: JSON.stringify({ id: versions[current].id, format: $('format').value, options: options() }) }, () => t('Edit {0}', n));
+};
+$('tools').onsubmit = e => { e.preventDefault(); if (!$('go').disabled) $('go').click(); };
+$('file').onchange = e => { take(e.target.files); e.target.value = ''; };
+$('another').onclick = () => $('file').click();
+$('pipeline').onchange = refresh;
+$('smooth').oninput = () => { const n = +$('smooth').value; $('smoothNote').textContent = n ? t('{0} passes', n) : t('No'); };
+$('chips').onclick = e => { if (e.target.dataset.faces) $('target').value = e.target.dataset.faces; };
+$('modes').onclick = $('wire').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b || !viewer) return;
+  if (b.id === 'wire') { viewer.wire = !viewer.wire; b.setAttribute('aria-pressed', viewer.wire); }
+  else { viewer.mode = +b.dataset.mode; $('modes').querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
+  viewer.draw();
+};
+for (const type of ['dragenter', 'dragover']) addEventListener(type, e => { e.preventDefault(); document.body.classList.add('dragging'); });
+for (const type of ['dragleave', 'drop']) addEventListener(type, e => { e.preventDefault(); if (type === 'drop' || !e.relatedTarget) document.body.classList.remove('dragging'); });
+addEventListener('drop', e => take(e.dataTransfer.files));
+translate();
+refresh();
+</script>
+</body>
+</html>

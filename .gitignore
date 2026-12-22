@@ -1,0 +1,9 @@
+/target
+/out
+/.mlx-dist
+/reference
+/parity/data
+.DS_Store
+*.incomplete
+__pycache__/
+.venv*/

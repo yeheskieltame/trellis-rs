@@ -1,0 +1,27 @@
+[package]
+name = "trellis-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "trellis"
+path = "src/main.rs"
+
+[dependencies]
+trellis-core = { path = "../trellis-core" }
+trellis-mesh = { path = "../trellis-mesh" }
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+mlx-rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+dirs.workspace = true
+ureq = "2"
+base64 = "0.22"
+
+[lints]
+workspace = true
