@@ -8,8 +8,11 @@ mod tests;
 mod viewer;
 mod widgets;
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,7 +22,7 @@ use serde_json::Value;
 use trellis_mesh::edit::{EditOptions, Inspection};
 use trellis_mesh::glb::File;
 use trellis_mesh::model::Model;
-use trellis_mesh::rig::Puppet;
+use trellis_mesh::rig::{write::posed, Puppet};
 
 use crate::{errors, pack, rig, run, setup};
 use lang::{fill, mb, num, t};
@@ -31,6 +34,8 @@ const PANEL: f32 = 348.0;
 const GAP: f32 = 14.0;
 const PHOTOS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const MODELS: [&str; 3] = ["glb", "obj", "stl"];
+/// Triangles of the copy that gets the skeleton. Hidden ones stay in it, so a little more than for a game.
+const MOVING_FACES: usize = 30_000;
 
 pub fn open(file: Option<PathBuf>) -> Result<()> {
     if let Some(f) = &file {
@@ -107,8 +112,49 @@ enum Done {
     Version(Box<Version>, Box<Scene>, Option<String>),
     /// An older version is on the GPU again.
     Shown(usize, Box<Scene>),
-    /// New files next to the current version.
+    /// New files somewhere else.
     Files(String),
+    /// A film or picture of the current version.
+    Film(PathBuf),
+}
+
+/// What follows by itself once a photo has become a model.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    Lighten,
+    Skeleton,
+    Film,
+}
+
+/// A film (or one picture) while it is drawn and afterwards, to play in the window.
+struct Film {
+    path: PathBuf,
+    total: usize,
+    fps: f32,
+    /// JPEG, a tenth of the memory the bare pixels would take.
+    frames: Mutex<Vec<Vec<u8>>>,
+    stop: AtomicBool,
+}
+
+impl Film {
+    fn count(&self) -> usize {
+        self.frames.lock().map_or(0, |f| f.len())
+    }
+
+    /// Keeps a frame that was just drawn, unless nobody waits for the film any more.
+    fn keep(&self, png: &Path) -> Result<()> {
+        ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+        let mut frame = image::open(png)?;
+        if self.total > 1 {
+            frame = frame.thumbnail(720, 900);
+        }
+        let mut jpeg = Vec::new();
+        frame.into_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88))?;
+        if let Ok(mut f) = self.frames.lock() {
+            f.push(jpeg);
+        }
+        Ok(())
+    }
 }
 
 struct Job {
@@ -116,6 +162,7 @@ struct Job {
     since: Instant,
     /// The process that makes a model, and where it says how far it is.
     child: Option<(Arc<Mutex<Child>>, PathBuf)>,
+    film: Option<Arc<Film>>,
     result: mpsc::Receiver<Result<Done>>,
     /// Said about the job while it has no progress to show.
     about: &'static str,
@@ -126,6 +173,9 @@ impl Drop for Job {
     fn drop(&mut self) {
         if let Some(mut c) = self.child.as_ref().and_then(|c| c.0.lock().ok()) {
             let _ = c.kill();
+        }
+        if let Some(f) = &self.film {
+            f.stop.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -149,6 +199,16 @@ struct Photo {
     fast: bool,
     /// Whether the models for High and Fast are on this machine.
     ready: [bool; 2],
+    /// What to do with the model right away.
+    skeleton: bool,
+    film: bool,
+    /// Why there can be no film.
+    no_film: Option<String>,
+}
+
+fn ready() -> [bool; 2] {
+    use trellis_core::pipeline::PipelineType::{Cascade1024, P512};
+    [Cascade1024, P512].map(|p| setup::missing(p).is_empty())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +311,17 @@ pub struct Studio {
     clock: f32,
     playing: bool,
     skeleton: bool,
+    /// Steps still to come by themselves, and how many there were with the first.
+    plan: VecDeque<Step>,
+    steps: usize,
+    /// A step that failed while others went on; said at the end.
+    missed: Option<(String, String)>,
+    film: Option<Arc<Film>>,
+    /// The film stands in the place of the model.
+    watching: bool,
+    film_time: f32,
+    /// The frame on the GPU.
+    screen: Option<(usize, egui::TextureHandle)>,
 }
 
 impl Studio {
@@ -290,6 +361,13 @@ impl Studio {
             clock: 0.0,
             playing: true,
             skeleton: false,
+            plan: VecDeque::new(),
+            steps: 0,
+            missed: None,
+            film: None,
+            watching: false,
+            film_time: 0.0,
+            screen: None,
         })
     }
 
@@ -318,7 +396,66 @@ impl Studio {
             ctx.request_repaint();
         });
         self.toast = None;
-        self.job = Some(Job { title, since: Instant::now(), child, result, about });
+        self.job = Some(Job { title, since: Instant::now(), child, film: None, result, about });
+    }
+
+    /// Runs this program with `args` as a process of its own, so the memory it took is free again afterwards.
+    fn start_child(&mut self, title: &str, dir: &Path, args: Vec<OsString>, then: impl FnOnce() -> Result<Done> + Send + 'static) {
+        let progress = dir.join("progress.json");
+        let child = std::fs::File::create(dir.join("log.txt")).and_then(|log| {
+            let mut command = Command::new(&self.exe);
+            command.args(args).args(["--json", "--progress-file"]).arg(&progress);
+            command.stdout(Stdio::null()).stderr(log).spawn()
+        });
+        let child = match child {
+            Ok(c) => Arc::new(Mutex::new(c)),
+            Err(e) => return self.fail(fill("{0} failed", &[t(title)]), e),
+        };
+        self.start(t(title).into(), "", Some((child.clone(), progress.clone())), move || {
+            // Looks instead of waiting, so that the window can stop it in between.
+            while child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None))) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let last = read_json(&progress).unwrap_or(Value::Null);
+            // `ok` of a download also speaks of the models that were not asked for.
+            if last["ok"] != true && last["type"] != "result" {
+                bail!("{}", last["error"]["message"].as_str().unwrap_or("The program stopped before it finished"));
+            }
+            then()
+        });
+    }
+
+    /// Ends the running job and everything that would follow it.
+    fn stop(&mut self) {
+        if self.job.take().is_some_and(|j| j.film.is_some()) {
+            self.drop_film();
+        }
+        self.plan.clear();
+        (self.steps, self.missed) = (0, None);
+    }
+
+    fn drop_film(&mut self) {
+        (self.film, self.watching, self.screen) = (None, false, None);
+    }
+
+    /// The next step of the way from a photo to a film, if one is left.
+    fn next_step(&mut self) {
+        match self.plan.pop_front() {
+            Some(Step::Lighten) => {
+                self.edit(EditOptions { faces: Some(MOVING_FACES), normal_map: true, ..Default::default() }, "glb");
+            }
+            Some(Step::Skeleton) => self.add_skeleton(),
+            Some(Step::Film) => self.make_film(),
+            None => {
+                if let Some((title, why)) = self.missed.take() {
+                    self.fail(title, why);
+                }
+            }
+        }
+        if self.job.is_none() {
+            self.plan.clear();
+            self.steps = 0;
+        }
     }
 
     fn fail(&mut self, title: String, e: impl std::fmt::Display) {
@@ -358,13 +495,17 @@ impl Studio {
             Ok(i) => {
                 let size = [i.width() as usize, i.height() as usize];
                 let picture = egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw());
-                use trellis_core::pipeline::PipelineType::{Cascade1024, P512};
+                let no_film = missing_tool(&["jolteon", "ffmpeg"]);
                 self.photo = Some(Photo {
                     path,
                     picture: self.ctx.load_texture("photo", picture, Default::default()),
                     fast: false,
-                    ready: [Cascade1024, P512].map(|p| setup::missing(p).is_empty()),
+                    ready: ready(),
+                    skeleton: true,
+                    film: no_film.is_none(),
+                    no_film,
                 });
+                self.watching = false;
                 self.toast = None;
             }
             Err(e) => self.fail(t("The photo cannot be opened").into(), e),
@@ -372,8 +513,11 @@ impl Studio {
     }
 
     fn choose_file(&mut self) {
-        let all: Vec<&str> = PHOTOS.iter().chain(&MODELS).copied().collect();
-        if let Some(files) = rfd::FileDialog::new().add_filter(t("Photo or 3D model"), &all).pick_files() {
+        self.choose(&[&PHOTOS[..], &MODELS[..]].concat());
+    }
+
+    fn choose(&mut self, kinds: &[&str]) {
+        if let Some(files) = rfd::FileDialog::new().add_filter(t("Photo or 3D model"), kinds).pick_files() {
             self.take(files);
         }
     }
@@ -386,48 +530,55 @@ impl Studio {
         };
         // Kept rich on purpose: the repair tools make the light version from it.
         let (pipeline, faces, texture) = if photo.fast { ("512", "200000", "2048") } else { ("1024_cascade", "500000", "4096") };
-        let (exe, input, gpu, progress) = (self.exe.clone(), photo.path.clone(), self.viewer.gpu.clone(), dir.join("progress.json"));
-        let main = dir.join(input.file_stem().unwrap_or_default()).with_extension("glb");
-        // A process of its own, so the GPU memory is free again afterwards.
-        let child = std::fs::File::create(dir.join("log.txt")).and_then(|log| {
-            Command::new(exe)
-                .arg("generate")
-                .arg(&input)
-                .arg("-o")
-                .arg(&main)
-                .args(["--pipeline", pipeline, "--faces", faces, "--texture-size", texture, "--no-preview", "--json", "--progress-file"])
-                .arg(&progress)
-                .stdout(Stdio::null())
-                .stderr(log)
-                .spawn()
-        });
-        let child = match child {
-            Ok(c) => Arc::new(Mutex::new(c)),
-            Err(e) => return self.fail(fill("{0} failed", &[t("Making the 3D model")]), e),
-        };
-        self.start(t("Making the 3D model").into(), "", Some((child.clone(), progress.clone())), move || {
-            // Looks instead of waiting, so that the window can stop it in between.
-            while child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None))) {
-                std::thread::sleep(Duration::from_millis(100));
+        let main = dir.join(photo.path.file_stem().unwrap_or_default()).with_extension("glb");
+        let mut args: Vec<OsString> = vec!["generate".into(), photo.path.clone().into(), "-o".into(), main.clone().into()];
+        args.extend(["--pipeline", pipeline, "--faces", faces, "--texture-size", texture, "--no-preview"].map(OsString::from));
+        let mut plan = VecDeque::new();
+        if photo.skeleton {
+            // Without its hidden side a figure shows holes as soon as it moves.
+            args.push("--keep-hidden".into());
+            plan.extend([Step::Lighten, Step::Skeleton]);
+        }
+        if photo.film {
+            plan.push_back(Step::Film);
+        }
+        let gpu = self.viewer.gpu.clone();
+        self.start_child("Making the 3D model", &dir, args, move || version(&gpu, Origin::Original, main.clone(), vec![main], None));
+        if self.job.is_some() {
+            (self.steps, self.plan, self.missed) = (plan.len() + 1, plan, None);
+        }
+    }
+
+    /// Gets the models for the chosen quality.
+    fn download(&mut self) {
+        let Some(photo) = &self.photo else { return };
+        let pipeline = if photo.fast { "512" } else { "1024_cascade" };
+        match self.new_dir() {
+            Ok(dir) => {
+                let args = ["setup", "--pipeline", pipeline].map(OsString::from).to_vec();
+                self.start_child("Downloading the models", &dir, args, || Ok(Done::Files(t("Now the photo can become a 3D model").into())));
             }
-            let last = read_json(&progress).unwrap_or(Value::Null);
-            if last["ok"] != true {
-                bail!("{}", last["error"]["message"].as_str().unwrap_or("Generation stopped before it finished"));
-            }
-            version(&gpu, Origin::Original, main.clone(), vec![main], None)
-        });
+            Err(e) => self.fail(fill("{0} failed", &[t("Downloading the models")]), e),
+        }
     }
 
     fn apply(&mut self) {
+        match self.form.options() {
+            Ok(options) => self.edit(options, self.form.format),
+            Err(e) => self.fail(t("Check the form").into(), format!("{e:#}")),
+        }
+    }
+
+    fn edit(&mut self, options: EditOptions, format: &str) {
         let title = t("Repairing").to_string();
-        let (options, dir) = match self.form.options().and_then(|o| Ok((o, self.new_dir()?))) {
-            Ok(x) => x,
-            Err(e) => return self.fail(t("Check the form").into(), format!("{e:#}")),
+        let dir = match self.new_dir() {
+            Ok(d) => d,
+            Err(e) => return self.fail(fill("{0} failed", &[&title]), e),
         };
         let v = &self.versions[self.current];
         let (input, gpu) = (v.main.clone(), self.viewer.gpu.clone());
         let count = self.versions.iter().filter(|v| matches!(v.origin, Origin::Edit(_))).count() + 1;
-        let output = dir.join(name(&input)).with_extension(self.form.format);
+        let output = dir.join(name(&input)).with_extension(format);
         self.start(title, "", None, move || {
             let since = Instant::now();
             let out = run::edit(&run::EditJob { input, output: Some(output.clone()), preview: false, options })?;
@@ -474,39 +625,69 @@ impl Studio {
     }
 
     fn make_film(&mut self) {
-        let v = &self.versions[self.current];
-        let start = rfd::FileDialog::new().set_file_name(format!("{}.mp4", stem(&v.main))).add_filter("MP4", &["mp4"]);
-        let Some(output) = start.save_file() else { return };
-        let job = match film_job(&v.main, &output, v.clips.get(self.clip)) {
-            Ok(j) => j,
-            Err(e) => return self.fail(fill("{0} failed", &[t("Making the film")]), e),
-        };
-        self.start(t("Making the film").into(), "About two minutes. You can keep looking at the model.", None, move || {
-            rig::film(&job)?;
-            show_in_finder(&output);
-            Ok(Done::Files(fill("Saved as {0}", &[&name(&output)])))
+        self.render("Making the film", "mp4", |v, output, s| film_job(&v.main, output, v.clips.get(s.clip)));
+    }
+
+    /// One picture of the model as it stands on the screen now.
+    fn make_picture(&mut self) {
+        self.render("Making the picture", "png", |v, output, s| {
+            let mut input = v.main.clone();
+            if !v.clips.is_empty() {
+                input = output.with_extension("pose.glb");
+                posed(&File::read(&v.main)?, s.clip, s.time)?.save(&input)?;
+            }
+            Ok(rig::FilmJob { input, output: Some(output.into()), from: -s.goal.yaw.to_degrees(), sweep: 0.0, ..Default::default() })
         });
     }
 
+    /// Draws with Jolteon; the frames show in the window as they come.
+    fn render(&mut self, title: &str, format: &str, job: impl FnOnce(&Version, &Path, &Self) -> Result<rig::FilmJob>) {
+        let v = &self.versions[self.current];
+        let job = self.new_dir().and_then(|d| job(v, &d.join(stem(&v.main)).with_extension(format), self));
+        let job = match job {
+            Ok(j) => j,
+            Err(e) => return self.fail(fill("{0} failed", &[t(title)]), format!("{e:#}")),
+        };
+        let film = Arc::new(Film {
+            path: job.output(),
+            total: job.frames(),
+            fps: job.fps as f32,
+            frames: Mutex::default(),
+            stop: AtomicBool::new(false),
+        });
+        let (ctx, keep) = (self.ctx.clone(), film.clone());
+        self.start(t(title).into(), "", None, move || {
+            rig::film_watched(&job, &mut |png| {
+                keep.keep(png)?;
+                ctx.request_repaint();
+                Ok(())
+            })?;
+            Ok(Done::Film(job.output()))
+        });
+        if let Some(j) = &mut self.job {
+            j.film = Some(film.clone());
+        }
+        (self.film, self.watching, self.film_time, self.screen) = (Some(film), true, 0.0, None);
+    }
+
     fn show_version(&mut self, k: usize) {
-        if self.job.is_some() || (k == self.current && self.photo.is_none()) {
+        if k == self.current {
+            (self.photo, self.watching) = (None, false);
             return;
         }
-        if k == self.current {
-            self.photo = None;
+        if self.job.is_some() {
             return;
         }
         let (gpu, path) = (self.viewer.gpu.clone(), self.versions[k].main.clone());
         self.start(t("Showing the model").into(), "", None, move || Ok(Done::Shown(k, Box::new(load(&gpu, &path)?.1))));
     }
 
-    fn save(&mut self, k: usize) {
-        let from = self.versions[self.current].files[k].path.clone();
-        let Some(to) = rfd::FileDialog::new().set_file_name(name(&from)).save_file() else { return };
+    fn save(&mut self, from: &Path) {
+        let Some(to) = rfd::FileDialog::new().set_file_name(name(from)).save_file() else { return };
         if to == from {
             return;
         }
-        match std::fs::copy(&from, &to) {
+        match std::fs::copy(from, &to) {
             Ok(_) => self.good(fill("Saved as {0}", &[&name(&to)]), String::new()),
             Err(e) => self.fail(t("The file was not saved").into(), e),
         }
@@ -516,11 +697,13 @@ impl Studio {
     fn collect(&mut self) {
         let Some(job) = &self.job else { return };
         let Ok(result) = job.result.try_recv() else { return };
+        let filming = job.film.is_some();
         let title = self.job.take().map(|j| j.title.clone()).unwrap_or_default();
         match result {
             Ok(Done::Version(mut v, scene, took)) => {
                 if v.origin == Origin::Original {
                     self.versions.drain(..).filter_map(|v| v.picture).for_each(|p| self.viewer.forget(p));
+                    self.drop_film();
                     self.form = Form::default();
                     self.tab = Tab::Repair;
                     self.goal = Camera::HOME;
@@ -545,14 +728,40 @@ impl Studio {
                 self.current = k;
                 self.display(*scene);
             }
-            Ok(Done::Files(text)) => self.good(fill("{0}: done", &[&title]), text),
-            Err(e) => self.fail(fill("{0} failed", &[&title]), format!("{e:#}")),
+            Ok(Done::Files(text)) => {
+                if let Some(p) = &mut self.photo {
+                    p.ready = ready();
+                }
+                self.good(fill("{0}: done", &[&title]), text);
+            }
+            Ok(Done::Film(path)) => {
+                let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+                self.versions[self.current].files.push(FileEntry { path, bytes });
+                (self.film_time, self.playing) = (0.0, true);
+                if !self.watching {
+                    self.good(fill("{0}: done", &[&title]), String::new());
+                }
+            }
+            Err(e) => {
+                if filming {
+                    self.drop_film();
+                }
+                let (title, why) = (fill("{0} failed", &[&title]), format!("{e:#}"));
+                // Without a model nothing can follow; without a skeleton there is still a film of it standing.
+                if self.plan.is_empty() || self.steps - self.plan.len() == 1 {
+                    self.plan.clear();
+                    self.fail(title, why);
+                } else {
+                    self.missed = Some((title, why));
+                }
+            }
         }
+        self.next_step();
     }
 
     fn display(&mut self, scene: Scene) {
         self.scene = Some(scene);
-        self.photo = None;
+        (self.photo, self.watching) = (None, false);
         (self.clip, self.time, self.playing) = (0, 0.0, true);
     }
 
@@ -630,6 +839,88 @@ impl Studio {
         }
     }
 
+    /// The film in the place of the model, and its own bar below.
+    fn film_page(&mut self, ui: &mut Ui, full: Rect) {
+        let Some(film) = self.film.clone() else { return };
+        let ctx = ui.ctx().clone();
+        let count = film.count();
+        let running = self.job.as_ref().is_some_and(|j| j.film.is_some());
+        let length = film.total as f32 / film.fps;
+        if !running && self.playing && count > 1 && ctx.input(|i| i.focused) {
+            self.film_time = (self.film_time + ctx.input(|i| i.stable_dt).min(0.05)) % length;
+            ctx.request_repaint();
+        }
+        let last = count.saturating_sub(1);
+        let k = if running { last } else { ((self.film_time * film.fps) as usize).min(last) };
+        if count > 0 && self.screen.as_ref().is_none_or(|s| s.0 != k) {
+            let frame = film.frames.lock().ok().and_then(|f| image::load_from_memory(&f[k]).ok()).map(image::DynamicImage::into_rgb8);
+            if let Some(i) = frame {
+                let picture = egui::ColorImage::from_rgb([i.width() as usize, i.height() as usize], i.as_raw());
+                match &mut self.screen {
+                    Some((at, texture)) => {
+                        texture.set(picture, Default::default());
+                        *at = k;
+                    }
+                    None => self.screen = Some((k, ctx.load_texture("film", picture, Default::default()))),
+                }
+            }
+        }
+
+        ui.painter().rect_filled(full, 0.0, STAGE);
+        let free = Rect::from_min_max(pos2(GAP + 118.0, 50.0), pos2(full.right() - PANEL - 2.0 * GAP, full.bottom() - 92.0));
+        let size = self.screen.as_ref().map_or(vec2(1080.0, 1350.0), |s| s.1.resolution_vec2());
+        let at = Rect::from_center_size(free.center(), size * (free.width() / size.x).min(free.height() / size.y));
+        ui.painter().add(SHADOW.as_shape(at, 18.0));
+        ui.painter().rect_filled(at, 18.0, WHITE);
+        if let Some((_, texture)) = &self.screen {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            ui.painter().add(egui::epaint::RectShape::filled(at, 18.0, Color32::WHITE).with_texture(texture.id(), uv));
+        } else {
+            put(ui, at.center(), Align2::CENTER_CENTER, t("Drawing the first frame"), 14.0, 500.0, MUTED);
+        }
+
+        let bar = Rect::from_center_size(pos2(free.center().x, full.bottom() - 48.0), vec2(free.width().min(560.0), 58.0));
+        ui.painter().add(SHADOW.as_shape(bar, 29.0));
+        ui.painter().rect_filled(bar, 29.0, WHITE);
+        let (mut save, mut stop) = (false, false);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink(10.0)).layout(right), |ui| {
+            if button(ui, t("Back to the model"), Look::Line, vec2(0.0, 36.0), None).clicked() {
+                self.watching = false;
+            }
+            if running {
+                stop = button(ui, t("Stop"), Look::Line, vec2(0.0, 36.0), None).clicked();
+            } else {
+                save = button(ui, t("Save"), Look::Dark, vec2(0.0, 36.0), None).clicked();
+            }
+            let rest = ui.available_rect_before_wrap();
+            ui.scope_builder(UiBuilder::new().max_rect(rest).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if running {
+                    let line = pos2(rest.left() + 8.0, rest.center().y);
+                    put(ui, line - vec2(0.0, 5.0), Align2::LEFT_CENTER, &frames_done(&film), 12.5, 500.0, INK);
+                    let track = Rect::from_min_size(line + vec2(0.0, 7.0), vec2(rest.width() - 20.0, 4.0));
+                    let done = Rect::from_min_size(track.min, vec2(track.width() * count as f32 / film.total as f32, 4.0));
+                    ui.painter().rect_filled(track, 2.0, TRACK);
+                    ui.painter().rect_filled(done, 2.0, BLUE);
+                } else if film.total > 1 {
+                    if play(ui, self.playing, t(if self.playing { "Pause" } else { "Play" })).clicked() {
+                        self.playing = !self.playing;
+                    }
+                    if timeline(ui, t("Time"), &mut self.film_time, length) {
+                        self.playing = false;
+                    }
+                } else {
+                    put(ui, rest.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &name(&film.path), 13.0, 500.0, INK);
+                }
+            });
+        });
+        if stop {
+            self.stop();
+        } else if save {
+            self.save(&film.path);
+        }
+    }
+
     fn welcome_page(&mut self, ui: &mut Ui, full: Rect) {
         let left = 64.0;
         let wide = (full.width() * 0.44).clamp(340.0, 560.0);
@@ -638,13 +929,16 @@ impl Studio {
             let size = (full.width() * 0.041).clamp(36.0, 54.0);
             ui.add(egui::Label::new(text(t("Drop a photo or a 3D model here."), size, 640.0).line_height(Some(size * 1.08))).wrap());
             ui.add_space(8.0);
-            let about = "A photo becomes a 3D model. Models open right away to repair, animate and export. Everything runs on this Mac.";
+            let about = "A photo becomes a 3D model, gets a skeleton, walks and is filmed, all in one go. Everything runs on this Mac.";
             ui.add(egui::Label::new(text(t(about), 16.0, 400.0).color(MUTED).line_height(Some(24.0))).wrap());
             ui.add_space(18.0);
             let off = self.job.is_some().then(|| t("Wait for the running job"));
-            ui.horizontal(|ui| {
-                if button(ui, t("Choose a file"), Look::Dark, vec2(0.0, 50.0), off).clicked() {
-                    self.choose_file();
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, t("Choose a photo"), Look::Primary, vec2(0.0, 50.0), off).clicked() {
+                    self.choose(&PHOTOS);
+                }
+                if button(ui, t("Open a 3D model"), Look::Dark, vec2(0.0, 50.0), off).clicked() {
+                    self.choose(&MODELS);
                 }
                 if button(ui, t("Try it with Rowan"), Look::Line, vec2(0.0, 50.0), off).clicked() {
                     let rowan = self.runs.with_file_name("Rowan.glb");
@@ -664,6 +958,9 @@ impl Studio {
         }
         let v = &self.versions[self.current];
         put(ui, pos2(title.right() + 10.0, 17.0), Align2::LEFT_CENTER, &name(&v.main), 13.5, 400.0, MUTED);
+        if self.watching {
+            return;
+        }
         let free = full.width() - PANEL - GAP;
         let bar = Rect::from_min_size(pos2(GAP + 4.0, 42.0), vec2(free - 30.0, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
@@ -695,7 +992,7 @@ impl Studio {
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             egui::ScrollArea::vertical().id_salt("versions").show(ui, |ui| {
                 for (k, v) in self.versions.iter().enumerate() {
-                    let on = k == self.current && self.photo.is_none();
+                    let on = k == self.current && self.photo.is_none() && !self.watching;
                     let (card, r) = ui.allocate_exact_size(vec2(100.0, 124.0), Sense::click());
                     let label = v.origin.label();
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &label));
@@ -749,17 +1046,9 @@ impl Studio {
             if self.clip != before {
                 self.time = 0.0;
             }
-            let (line, r) = ui.allocate_exact_size(vec2(ui.available_width() - 10.0, 38.0), Sense::click_and_drag());
-            r.widget_info(|| egui::WidgetInfo::slider(true, f64::from(self.time), t("Time")));
-            let track = Rect::from_center_size(line.center(), vec2(line.width() - 12.0, 4.0));
-            if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
+            if timeline(ui, t("Time"), &mut self.time, *length) {
                 self.playing = false;
-                self.time = ((p.x - track.left()) / track.width()).clamp(0.0, 0.9999) * length;
             }
-            let x = track.left() + track.width() * (self.time / length).clamp(0.0, 1.0);
-            ui.painter().rect_filled(track, 2.0, TRACK);
-            ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 2.0, BLUE);
-            ui.painter().circle(pos2(x, track.center().y), 7.0, WHITE, Stroke::new(2.0, BLUE));
         });
     }
 
@@ -791,7 +1080,7 @@ impl Studio {
         let Some(photo) = &mut self.photo else { return };
         ui.label(text(t("Make from a photo"), 20.0, 640.0));
         ui.add_space(6.0);
-        let (frame, _) = ui.allocate_exact_size(vec2(inner.width(), 230.0), Sense::hover());
+        let (frame, _) = ui.allocate_exact_size(vec2(inner.width(), (inner.height() - 424.0).clamp(90.0, 230.0)), Sense::hover());
         ui.painter().rect_filled(frame, 18.0, WHITE);
         let size = photo.picture.resolution_vec2();
         let fit = size * (frame.width() / size.x).min(frame.height() / size.y);
@@ -802,25 +1091,18 @@ impl Studio {
         segments(ui, "quality", TRACK, Some(inner.width()), &[(false, t("High")), (true, t("Fast"))], &mut photo.fast);
         let about = if photo.fast { "About one to two minutes, less detail" } else { "Sharpest detail, takes minutes" };
         ui.label(note(t(about)));
-        let off = if busy {
-            Some("Wait for the running job")
-        } else if !photo.ready[usize::from(photo.fast)] {
-            Some("The models are not on this Mac yet. Run \"trellis setup\" in the Terminal first.")
-        } else {
-            None
-        };
-        let has_model = self.scene.is_some();
-        self.footer(
-            ui,
-            inner,
-            t("Make 3D model"),
-            off,
-            |s| s.generate(),
-            if has_model { t("Back to the model") } else { t("Cancel") },
-            |s| {
-                s.photo = None;
-            },
-        );
+        heading(ui, t("And then"));
+        switch_row(ui, t("Skeleton and walk"), t("For a figure that stands on two or four legs"), &mut photo.skeleton);
+        match &photo.no_film {
+            None => switch_row(ui, t("Film"), t("Six seconds, plays here when it is done"), &mut photo.film),
+            Some(why) => row(ui, t("Film"), why, |_| ()),
+        }
+        let ready = photo.ready[usize::from(photo.fast)];
+        let off = busy.then_some("Wait for the running job");
+        let second = if self.scene.is_some() { t("Back to the model") } else { t("Cancel") };
+        let (label, act): (_, fn(&mut Self)) =
+            if ready { (t("Make 3D model"), Self::generate) } else { (t("Download the models, 15 GB"), Self::download) };
+        self.footer(ui, inner, label, off, act, second, |s| s.photo = None);
     }
 
     /// The main button at the foot of the panel and a quiet one below it.
@@ -880,7 +1162,7 @@ impl Studio {
             });
         });
         let busy = self.job.is_some().then_some("Wait for the running job");
-        let another = t("Open another file");
+        let another = t("New photo or model");
         match self.tab {
             Tab::Repair => self.footer(ui, inner, t("Apply"), busy, Self::apply, another, Self::choose_file),
             Tab::Animate if self.versions[self.current].clips.is_empty() => {
@@ -1009,10 +1291,10 @@ impl Studio {
         heading(ui, t("Files of this version"));
         let v = &self.versions[self.current];
         let (mut save, mut finder) = (None, false);
-        for (k, f) in v.files.iter().enumerate() {
+        for f in &v.files {
             row(ui, &name(&f.path), &mb(f.bytes), |ui| {
                 if button(ui, t("Save"), Look::Line, vec2(0.0, 32.0), None).clicked() {
-                    save = Some(k);
+                    save = Some(f.path.clone());
                 }
             });
         }
@@ -1023,20 +1305,33 @@ impl Studio {
         let about = "One folder: 20,000 triangles with a normal map, two lighter levels, collision hulls and a picture.";
         ui.add(egui::Label::new(note(t(about))).wrap());
         let pack = button(ui, t("Make the folder"), Look::Dark, vec2(0.0, 40.0), busy).clicked();
-        heading(ui, t("Film"));
-        ui.add(egui::Label::new(note(t("Six seconds in a studio while the model turns once, as MP4."))).wrap());
-        let tools = ["jolteon", "ffmpeg"].into_iter().find(|n| setup::find_tool(n).is_none());
-        let missing = tools.map(|n| fill("{0} is not installed", &[n]));
-        let film = button(ui, t("Make the film"), Look::Dark, vec2(0.0, 40.0), missing.as_deref().or(busy)).clicked();
+        heading(ui, t("Film and picture"));
+        let about = "Drawn in a studio: six seconds while the model turns once, or one picture as you see it now. Both show up here.";
+        ui.add(egui::Label::new(note(t(about))).wrap());
+        let (mut film, mut picture, mut watch) = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            let missing = missing_tool(&["jolteon", "ffmpeg"]);
+            film = button(ui, t("Make the film"), Look::Dark, vec2(0.0, 40.0), busy.or(missing.as_deref())).clicked();
+            let missing = missing_tool(&["jolteon"]);
+            picture = button(ui, t("Make a picture"), Look::Dark, vec2(0.0, 40.0), busy.or(missing.as_deref())).clicked();
+            if self.film.is_some() && !self.watching {
+                watch = button(ui, t("Show the last one"), Look::Line, vec2(0.0, 40.0), None).clicked();
+            }
+        });
+        if watch {
+            self.watching = true;
+        }
         if finder {
             show_in_finder(&self.versions[self.current].main);
         }
-        if let Some(k) = save {
-            self.save(k);
+        if let Some(path) = save {
+            self.save(&path);
         } else if pack {
             self.make_pack();
         } else if film {
             self.make_film();
+        } else if picture {
+            self.make_picture();
         }
     }
 
@@ -1044,7 +1339,8 @@ impl Studio {
         if self.toast.as_ref().and_then(|t| t.until).is_some_and(|u| u < Instant::now()) {
             self.toast = None;
         }
-        let shown = self.job.is_some() || self.toast.is_some();
+        // The film page tells how far the film is itself.
+        let shown = self.toast.is_some() || self.job.as_ref().is_some_and(|j| j.film.is_none() || !self.watching);
         let slide = ui.ctx().animate_bool_with_time_and_easing(ui.scope_id().with("toast"), shown, 0.22, egui::emath::easing::cubic_out);
         if !shown {
             return;
@@ -1052,11 +1348,12 @@ impl Studio {
         let (title, about, progress, kind) = match (&self.job, &self.toast) {
             (Some(j), _) => {
                 ui.ctx().request_repaint_after(Duration::from_millis(33));
-                let p = j.child.as_ref().and_then(|c| read_json(&c.1)).filter(|p| p["stage"].is_string());
+                let p = match &j.film {
+                    Some(f) => Some((frames_done(f), 100.0 * f.count() as f64 / f.total as f64)),
+                    None => j.child.as_ref().and_then(|c| progress(&read_json(&c.1)?)),
+                };
                 let about = match &p {
-                    Some(p) => {
-                        format!("{}, {:.0}%", t(stage_name(p["stage"].as_str().unwrap_or(""))), p["percent"].as_f64().unwrap_or(0.0))
-                    }
+                    Some(p) => p.0.clone(),
                     None if j.since.elapsed().as_secs() >= 3 => {
                         let clock = fill("{0} s", &[&j.since.elapsed().as_secs().to_string()]);
                         if j.about.is_empty() {
@@ -1067,7 +1364,11 @@ impl Studio {
                     }
                     None => t(j.about).into(),
                 };
-                (j.title.clone(), about, p.and_then(|p| p["percent"].as_f64()), None)
+                let title = match self.steps {
+                    0 | 1 => j.title.clone(),
+                    n => format!("{}: {}", fill("Step {0} of {1}", &[&(n - self.plan.len()).to_string(), &n.to_string()]), j.title),
+                };
+                (title, about, p.map(|p| p.1), None)
             }
             (None, Some(x)) => (x.title.clone(), x.text.clone(), None, Some(x.kind)),
             (None, None) => return,
@@ -1076,9 +1377,9 @@ impl Studio {
             ui.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
         }
         let panel = if self.scene.is_some() || self.photo.is_some() { PANEL + GAP } else { 0.0 };
-        let playing = self.scene.is_some() && !self.versions[self.current].clips.is_empty();
+        let playing = self.watching || (self.scene.is_some() && !self.versions[self.current].clips.is_empty());
         let bottom = full.bottom() - if playing { 92.0 } else { 24.0 } + 24.0 * (1.0 - slide);
-        let can_stop = self.job.as_ref().is_some_and(|j| j.child.is_some());
+        let can_stop = self.job.as_ref().is_some_and(|j| j.child.is_some() || j.film.is_some());
         let (mut close, mut stop) = (false, false);
         egui::Area::new(ui.scope_id().with("message"))
             .order(egui::Order::Foreground)
@@ -1135,7 +1436,7 @@ impl Studio {
             self.toast = None;
         }
         if stop {
-            self.job = None;
+            self.stop();
         }
     }
 
@@ -1174,7 +1475,11 @@ impl eframe::App for Studio {
         self.collect();
         self.keys(&ui.ctx().clone());
         let full = ui.max_rect();
-        self.stage(ui, full);
+        if self.watching {
+            self.film_page(ui, full);
+        } else {
+            self.stage(ui, full);
+        }
         if self.scene.is_none() && self.photo.is_none() {
             self.welcome_page(ui, full);
         }
@@ -1182,7 +1487,7 @@ impl eframe::App for Studio {
         self.language(ui, full);
         if self.scene.is_some() {
             self.version_list(ui, full);
-            if self.photo.is_none() {
+            if self.photo.is_none() && !self.watching {
                 self.play_bar(ui, full);
             }
         }
@@ -1200,6 +1505,29 @@ fn film_job(input: &Path, output: &Path, clip: Option<&(String, f32)>) -> Result
         job["seconds"] = (length * (6.0 / length).round().max(1.0)).into();
     }
     Ok(serde_json::from_value(job)?)
+}
+
+fn missing_tool(names: &[&str]) -> Option<String> {
+    names.iter().find(|n| setup::find_tool(n).is_none()).map(|n| fill("{0} is not installed", &[n]))
+}
+
+fn frames_done(f: &Film) -> String {
+    fill("Frame {0} of {1}", &[&f.count().to_string(), &f.total.to_string()])
+}
+
+/// The last event of a process in words, and how many percent are done.
+fn progress(p: &Value) -> Option<(String, f64)> {
+    if let Some(stage) = p["stage"].as_str() {
+        let percent = p["percent"].as_f64().unwrap_or(0.0);
+        return Some((format!("{}, {percent:.0}%", t(stage_name(stage))), percent));
+    }
+    let file = p["file"].as_str().filter(|_| p["type"] == "download")?;
+    let (done, total) = (p["bytes"].as_u64()?, p["total_bytes"].as_u64().unwrap_or(0));
+    let file = file.rsplit('/').next().unwrap_or(file);
+    if total == 0 {
+        return Some((file.into(), 0.0));
+    }
+    Some((fill("{0}: {1} of {2}", &[file, &mb(done), &mb(total)]), 100.0 * done as f64 / total as f64))
 }
 
 fn name(p: &Path) -> String {

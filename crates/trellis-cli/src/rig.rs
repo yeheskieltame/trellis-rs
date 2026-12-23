@@ -99,7 +99,7 @@ fn bonedry(skeleton: &rig::Skeleton, name: &str) -> Result<motion::Clip> {
 pub struct FilmJob {
     /// GLB with clips, or a still model for a turntable.
     pub input: PathBuf,
-    /// `.mp4` or `.gif`.
+    /// `.mp4` or `.gif`, or `.png` for one picture.
     pub output: Option<PathBuf>,
     /// Name of the clip; the first one if not given.
     pub clip: Option<String>,
@@ -134,7 +134,25 @@ impl Default for FilmJob {
     }
 }
 
+impl FilmJob {
+    pub fn output(&self) -> PathBuf {
+        self.output.clone().unwrap_or_else(|| self.input.with_extension("mp4"))
+    }
+
+    pub fn frames(&self) -> usize {
+        if self.output().extension().is_some_and(|e| e == "png") {
+            return 1;
+        }
+        ((self.seconds * self.fps as f32).round() as usize).max(1)
+    }
+}
+
 pub fn film(p: &FilmJob) -> Result<Value> {
+    film_watched(p, &mut |_| Ok(()))
+}
+
+/// Shows every frame to `watch` as soon as it is drawn; an error from there ends the film.
+pub fn film_watched(p: &FilmJob, watch: &mut dyn FnMut(&Path) -> Result<()>) -> Result<Value> {
     let t0 = Instant::now();
     let bad = |m: String| anyhow::Error::from(InvalidInput(m));
     ensure!((0.1..=120.0).contains(&p.seconds) && (1..=60).contains(&p.fps), bad("`seconds` goes up to 120, `fps` up to 60".into()));
@@ -151,7 +169,14 @@ pub fn film(p: &FilmJob) -> Result<Value> {
         })?),
         None => (!clips.is_empty()).then_some(0),
     };
-    let output = p.output.clone().unwrap_or_else(|| p.input.with_extension("mp4"));
+    let output = p.output();
+    let gif = "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4";
+    let coding: &[&str] = match output.extension().and_then(|e| e.to_str()) {
+        Some("mp4") => &["-c:v", "libx264", "-crf", "18", "-preset", "slow", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+        Some("gif") => &["-vf", gif, "-loop", "0"],
+        Some("png") => &[],
+        _ => return Err(bad("the output must end in .mp4, .gif or .png".into())),
+    };
     if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -160,7 +185,7 @@ pub fn film(p: &FilmJob) -> Result<Value> {
     let dir = tempfile("film");
     std::fs::create_dir_all(&dir)?;
     let done = (|| {
-        let frames = ((p.seconds * p.fps as f32).round() as usize).max(1);
+        let frames = p.frames();
         let (model, script) = (dir.join("pose.glb"), dir.join("shot.jol"));
         if clip.is_none() {
             std::fs::copy(&p.input, &model)?;
@@ -174,17 +199,16 @@ pub fn film(p: &FilmJob) -> Result<Value> {
             let args = ["eval", "--no-strict", "--backend", "cpu", "--out"].map(std::ffi::OsStr::new);
             let said = tool("jolteon", &[&args[..], &[png.as_os_str(), script.as_os_str()]].concat())?;
             ensure!(png.is_file(), "jolteon wrote no picture: {}", said.lines().last().unwrap_or("no message"));
+            watch(&png)?;
+        }
+        if coding.is_empty() {
+            std::fs::copy(dir.join("00000.png"), &output)?;
+            return Ok(frames);
         }
         let rate = p.fps.to_string();
         let input = dir.join("%05d.png");
         let mut args: Vec<&std::ffi::OsStr> = ["-v", "error", "-y", "-framerate", &rate, "-i"].map(std::ffi::OsStr::new).to_vec();
         args.push(input.as_os_str());
-        let gif = "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4";
-        let coding: &[&str] = match output.extension().and_then(|e| e.to_str()) {
-            Some("mp4") => &["-c:v", "libx264", "-crf", "18", "-preset", "slow", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
-            Some("gif") => &["-vf", gif, "-loop", "0"],
-            _ => return Err(bad("the output must end in .mp4 or .gif".into())),
-        };
         args.extend(coding.iter().map(std::ffi::OsStr::new));
         args.push(output.as_os_str());
         tool("ffmpeg", &args)?;

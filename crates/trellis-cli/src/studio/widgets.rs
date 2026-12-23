@@ -263,3 +263,19 @@ pub fn play(ui: &mut Ui, playing: bool, label: &str) -> Response {
     focus_ring(ui, &r, 19.0);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
+
+/// A line to drag through time; true while someone does.
+pub fn timeline(ui: &mut Ui, label: &str, time: &mut f32, length: f32) -> bool {
+    let (line, r) = ui.allocate_exact_size(vec2((ui.available_width() - 10.0).max(20.0), 38.0), Sense::click_and_drag());
+    r.widget_info(|| WidgetInfo::slider(true, f64::from(*time), label));
+    let track = Rect::from_center_size(line.center(), vec2(line.width() - 12.0, 4.0));
+    let at = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked());
+    if let Some(p) = at {
+        *time = ((p.x - track.left()) / track.width()).clamp(0.0, 0.9999) * length;
+    }
+    let x = track.left() + track.width() * (*time / length).clamp(0.0, 1.0);
+    ui.painter().rect_filled(track, 2.0, TRACK);
+    ui.painter().rect_filled(Rect::from_min_max(track.min, egui::pos2(x, track.bottom())), 2.0, BLUE);
+    ui.painter().circle(egui::pos2(x, track.center().y), 7.0, WHITE, Stroke::new(2.0, BLUE));
+    at.is_some()
+}

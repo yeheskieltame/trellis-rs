@@ -21,7 +21,7 @@ Same weights and same results as the original PyTorch release.
 | LODs, another size or format | `edit` |
 | to print it | `edit --remesh 256 --ground --size 0.1 -o print.stl` for 10 cm, check `after.watertight` and `after.parts` |
 | a figure that walks | `inspect` says whether it already does (`skeleton`, `clips`). If not: `rig`. Repair with `edit` first, never after (it drops the skeleton) |
-| a video | `rig`, then `film` |
+| a video, or a studio picture (`-o x.png`) | `rig`, then `film` |
 | a character without `generate` | `sculpt` and Sculta for the shape, `paint`, `rig`, `film` |
 | to work by hand | tell them to run `trellis ui` |
 
@@ -48,7 +48,7 @@ install Rust, CMake or Homebrew, and before the 15 GB download below. To update:
 
 ```sh
 trellis doctor --json      # "ready": which pipelines can run; "files": what is missing
-trellis setup --json       # downloads missing models (~15 GB once) into the Hugging Face cache
+trellis setup --json       # downloads missing models (~15 GB once) into the Hugging Face cache; `--progress-file` as below
 ```
 
 `auth_required` from setup means the DINOv3 license was not accepted. A human must open
@@ -188,7 +188,7 @@ background, the same height in all of them), plus the head up close. Measure wid
 hips too low; check the preview. `travel` is how many metres to move the figure per loop. Without BoneDry the walk of people still
 works; the idle and the trot of animals are listed in `skipped`.
 
-`film`: `--clip`, `--from` and `--sweep` (degrees), `--zoom 4 --look 0.9` for a face, `.mp4` or `.gif`. Needs Jolteon and ffmpeg.
+`film`: `--clip`, `--from` and `--sweep` (degrees), `--zoom 4 --look 0.9` for a face, `.mp4` or `.gif`, or `.png` for one picture (the start of the clip, turned by `--from`). Needs Jolteon, and ffmpeg unless it is a picture.
 
 ## Polish with Hullyeah, Jolteon, BoneDry and Sculta
 
@@ -225,7 +225,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 - `trellis guide` prints this file.
 - `trellis preview model.glb --reference photo.png` renders any model to a PNG contact sheet;
   `--wireframe` shows the polygons.
-- `trellis ui [file]` opens Trellis Studio, a Mac window for people: generate, repair, animate, export. It blocks until the window is closed, so do not start it to do work yourself.
+- `trellis ui [file]` opens Trellis Studio, a Mac window for people: from a photo to a rigged model and a film in one go, plus model download, repair and export. It blocks until the window is closed, so do not start it to do work yourself.
 - `trellis export raw.trlvox -o model.glb --faces 300000 --texture-size 2048` re-exports.
 
 ## MCP

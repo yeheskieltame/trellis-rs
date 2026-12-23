@@ -236,7 +236,7 @@ enum Cmd {
     /// joins them.
     Film {
         input: PathBuf,
-        /// .mp4 or .gif (default: <input>.mp4).
+        /// .mp4 or .gif, or .png for one picture (default: <input>.mp4).
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Clip to play (default: the first one).
@@ -308,6 +308,9 @@ enum Cmd {
         /// Only the files needed for this pipeline (default: both TRELLIS.2 pipelines).
         #[arg(long)]
         pipeline: Option<PipelineType>,
+        /// Keep this file updated with the latest download event (JSON), for runs in the background.
+        #[arg(long)]
+        progress_file: Option<PathBuf>,
     },
     /// Serve the tools over the Model Context Protocol on stdio.
     Mcp,
@@ -417,7 +420,10 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
             Ok(json!({ "type": "result", "ok": true, "preview": run::absolute(&output) }))
         }
         Cmd::Doctor => Ok(setup::doctor()),
-        Cmd::Setup { pipeline } => setup_models(pipeline, out),
+        Cmd::Setup { pipeline, progress_file } => {
+            out.progress_file = progress_file;
+            setup_models(pipeline, out)
+        }
         Cmd::Mcp => {
             mcp::serve()?;
             Ok(Value::Null)
@@ -447,7 +453,7 @@ fn setup_models(pipeline: Option<PipelineType>, out: &Output) -> anyhow::Result<
             let mut last = 0u64;
             out.event(json!({ "type": "download", "repo": m.repo, "file": m.file, "bytes": 0 }));
             let path = setup::download(&m, &mut |done, total| {
-                if done - last >= 256 << 20 || Some(done) == total {
+                if done - last >= 64 << 20 || Some(done) == total {
                     last = done;
                     out.event(json!({ "type": "download", "repo": m.repo, "file": m.file, "bytes": done, "total_bytes": total }));
                     if !out.json {

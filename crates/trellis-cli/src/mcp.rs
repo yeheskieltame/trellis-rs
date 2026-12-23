@@ -319,10 +319,10 @@ fn tools() -> Value {
         },
         {
             "name": "film_model",
-            "description": "Film a rigged .glb (or a still one) in a studio while it turns, to .mp4 or .gif. CPU only, about 0.7 s per frame. Needs jolteon and ffmpeg.",
+            "description": "Film a rigged .glb (or a still one) in a studio while it turns, to .mp4 or .gif, or draw one picture as .png. CPU only, about 0.7 s per frame. Needs jolteon and ffmpeg.",
             "inputSchema": { "type": "object", "properties": {
                 "input": path("Absolute path of the .glb."),
-                "output": path("Absolute path of the video (default: <input>.mp4)."),
+                "output": path("Absolute path of the .mp4, .gif or .png (default: <input>.mp4)."),
                 "clip": { "type": "string", "description": "Clip to play (default: the first)." },
                 "seconds": { "type": "number", "default": 6 }, "fps": { "type": "integer", "default": 30 },
                 "width": { "type": "integer", "default": 1080 }, "height": { "type": "integer", "default": 1350 },

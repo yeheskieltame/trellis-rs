@@ -130,11 +130,15 @@ trellis ui chair.glb    # with a model or a photo
 ![Trellis Studio, a Mac window with a walking figure](docs/img/studio.webp)
 
 A native Mac window, all Rust: egui for the controls, wgpu for the model. No browser, no server, no
-JavaScript. Drop a photo to make a model, or drop a GLB, OBJ or STL to work on it.
+JavaScript. Choose a photo and press **Make 3D model**: the model, a lighter copy, its skeleton and walk, and a
+film follow one after the other, and the film plays in the window. Switch off what you do not need. If a skeleton
+cannot be found (a chair has none), the film still shows the model turning. The first time, the window
+downloads the models too. Or open a GLB, OBJ or STL to work on it.
 
 - **Repair:** shows what is wrong with the mesh and offers the fix. Every version stays, with its picture.
 - **Animate:** finds the skeleton, plays the walk, lets you drag through time and see the bones.
-- **Export:** the files, a folder for a game, or a film as MP4.
+- **Export:** the files, a folder for a game, a film as MP4, or a picture from where you look. Film and picture need
+  Jolteon, the film also ffmpeg.
 
 | Drop a file | See the bones | Count the polygons |
 |---|---|---|
