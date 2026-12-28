@@ -40,7 +40,12 @@ pub fn classify(e: &anyhow::Error) -> Failure {
             code: "models_missing",
             exit: 3,
             message,
-            hint: Some(format!("run `trellis setup` to download the models ({}/{} is missing)", m.repo, m.file)),
+            hint: Some(format!(
+                "run `trellis setup{}` to download the models ({}/{} is missing)",
+                if m.repo == trellis_core::models::TURBO_REPO { " --turbo" } else { "" },
+                m.repo,
+                m.file
+            )),
         };
     }
     if let Some(a) = e.downcast_ref::<AuthRequired>() {

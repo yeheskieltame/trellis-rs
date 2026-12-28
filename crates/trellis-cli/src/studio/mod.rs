@@ -197,8 +197,9 @@ struct Photo {
     path: PathBuf,
     picture: egui::TextureHandle,
     fast: bool,
-    /// Whether the models for High and Fast are on this machine.
-    ready: [bool; 2],
+    /// The models for High and Fast on this machine: `None` when they are missing, or whether they are the
+    /// turbo ones.
+    ready: [Option<bool>; 2],
     /// What to do with the model right away.
     skeleton: bool,
     film: bool,
@@ -206,9 +207,11 @@ struct Photo {
     no_film: Option<String>,
 }
 
-fn ready() -> [bool; 2] {
+/// Fast takes the turbo models when they are there. High never does: they lose the finest detail.
+fn ready() -> [Option<bool>; 2] {
     use trellis_core::pipeline::PipelineType::{Cascade1024, P512};
-    [Cascade1024, P512].map(|p| setup::missing(p).is_empty())
+    let has = |p, turbo| setup::missing(p, turbo).is_empty().then_some(turbo);
+    [has(Cascade1024, false), has(P512, true).or(has(P512, false))]
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -533,6 +536,9 @@ impl Studio {
         let main = dir.join(photo.path.file_stem().unwrap_or_default()).with_extension("glb");
         let mut args: Vec<OsString> = vec!["generate".into(), photo.path.clone().into(), "-o".into(), main.clone().into()];
         args.extend(["--pipeline", pipeline, "--faces", faces, "--texture-size", texture, "--no-preview"].map(OsString::from));
+        if photo.ready[usize::from(photo.fast)] == Some(true) {
+            args.push("--turbo".into());
+        }
         let mut plan = VecDeque::new();
         if photo.skeleton {
             // Without its hidden side a figure shows holes as soon as it moves.
@@ -555,7 +561,10 @@ impl Studio {
         let pipeline = if photo.fast { "512" } else { "1024_cascade" };
         match self.new_dir() {
             Ok(dir) => {
-                let args = ["setup", "--pipeline", pipeline].map(OsString::from).to_vec();
+                let mut args = ["setup", "--pipeline", pipeline].map(OsString::from).to_vec();
+                if photo.fast {
+                    args.push("--turbo".into());
+                }
                 self.start_child("Downloading the models", &dir, args, || Ok(Done::Files(t("Now the photo can become a 3D model").into())));
             }
             Err(e) => self.fail(fill("{0} failed", &[t("Downloading the models")]), e),
@@ -1101,7 +1110,7 @@ impl Studio {
         let off = busy.then_some("Wait for the running job");
         let second = if self.scene.is_some() { t("Back to the model") } else { t("Cancel") };
         let (label, act): (_, fn(&mut Self)) =
-            if ready { (t("Make 3D model"), Self::generate) } else { (t("Download the models, 15 GB"), Self::download) };
+            if ready.is_some() { (t("Make 3D model"), Self::generate) } else { (t("Download the models, 15 GB"), Self::download) };
         self.footer(ui, inner, label, off, act, second, |s| s.photo = None);
     }
 

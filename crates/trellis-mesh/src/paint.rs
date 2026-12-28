@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use image::RgbImage;
+use image::RgbaImage;
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -60,6 +60,9 @@ pub struct View {
     /// Also paint the other side with the flipped picture.
     #[serde(default)]
     pub mirror: bool,
+    /// The picture was taken from the other side and shows through, flipped (`carve` without a back view).
+    #[serde(skip)]
+    pub through: bool,
     #[serde(default = "one")]
     pub weight: f32,
     /// Materials this picture paints; all when empty.
@@ -78,14 +81,14 @@ fn one() -> f32 {
 }
 
 /// A picture ready to be looked up: the background is replaced by the nearest colour of the figure.
-struct Picture {
-    w: usize,
-    h: usize,
+pub(crate) struct Picture {
+    pub w: usize,
+    pub h: usize,
     rgb: Vec<P3>,
     /// The same without fine detail, to judge which material it shows.
     blurred: Vec<P3>,
     /// Pixels to the figure, 0 on it.
-    off: Vec<u8>,
+    pub off: Vec<u8>,
 }
 
 /// How far colours of the figure are spread into the background, in pixels.
@@ -119,10 +122,16 @@ fn blur(src: &[P3], w: usize, h: usize, r: usize) -> Vec<P3> {
 }
 
 impl Picture {
-    /// The background is what can be reached from the border through light, colourless pixels.
-    fn new(img: &RgbImage) -> Self {
+    pub fn open(path: &Path) -> Result<Self> {
+        Ok(Self::new(&image::open(path).with_context(|| format!("reading {}", path.display()))?.to_rgba8()))
+    }
+
+    /// The background is what is transparent, or in a picture without transparency what can be reached from
+    /// the border through light, colourless pixels.
+    fn new(img: &RgbaImage) -> Self {
         let (w, h) = (img.width() as usize, img.height() as usize);
-        let px: Vec<[u8; 3]> = img.pixels().map(|p| p.0).collect();
+        let clear: Vec<bool> = img.pixels().map(|p| p.0[3] < 128).collect();
+        let px: Vec<[u8; 3]> = img.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
         let plain = |i: usize| {
             let (lo, hi) = (*px[i].iter().min().unwrap(), *px[i].iter().max().unwrap());
             lo > 175 && hi - lo < 22
@@ -131,8 +140,12 @@ impl Picture {
             let (x, y) = (i % w, i / w);
             [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
         };
-        let mut back = vec![false; w * h];
-        let mut stack: Vec<usize> = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1])).collect();
+        let cut_out = clear.contains(&true);
+        let mut back = clear;
+        let mut stack: Vec<usize> = (0..if cut_out { 0 } else { w })
+            .flat_map(|x| [x, (h - 1) * w + x])
+            .chain((0..if cut_out { 0 } else { h }).flat_map(|y| [y * w, y * w + w - 1]))
+            .collect();
         while let Some(i) = stack.pop() {
             if !back[i] && plain(i) {
                 back[i] = true;
@@ -275,18 +288,11 @@ pub fn paint(plan: &Plan, base: &Path, out: &Path) -> Result<(u64, usize, f32)> 
     ensure!(plan.sets.iter().all(|s| (64..=8192).contains(&s.texture)), "`texture` must lie between 64 and 8192");
     ensure!(plan.views.iter().all(|v| v.scale > 0.0), "`scale` must be above 0");
 
-    let pictures = timed("read pictures", || {
-        plan.views
-            .par_iter()
-            .map(|v| {
-                let path = base.join(&v.image);
-                Ok(Picture::new(&image::open(&path).with_context(|| format!("reading {}", path.display()))?.to_rgb8()))
-            })
-            .collect::<Result<Vec<_>>>()
-    })?;
+    let pictures =
+        timed("read pictures", || plan.views.par_iter().map(|v| Picture::open(&base.join(&v.image))).collect::<Result<Vec<_>>>())?;
     let mut cameras = Vec::new();
     for (view, pic) in plan.views.iter().zip(&pictures) {
-        for flip in [false, true].into_iter().take(1 + view.mirror as usize) {
+        for flip in [false, true].into_iter().filter(|flip| if *flip { view.mirror || view.through } else { !view.through }) {
             let (s, c) = if flip { -view.turn } else { view.turn }.to_radians().sin_cos();
             let has = |list: &[String], m: &Material| list.contains(&m.name);
             let paints = materials.iter().map(|m| (view.only.is_empty() || has(&view.only, m), has(&view.trust, m))).collect();
@@ -504,7 +510,7 @@ mod tests {
     fn picture_lands_on_the_right_side() {
         let dir = std::env::temp_dir().join(format!("trellis-paint-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        RgbImage::from_fn(100, 100, |x, y| {
+        image::RgbImage::from_fn(100, 100, |x, y| {
             let on = (x as f32 - 50.0).hypot(y as f32 - 50.0) < 42.0;
             image::Rgb(if !on {
                 [225; 3]

@@ -82,15 +82,26 @@ pub struct Sculpted {
     pub mesh: Mesh,
 }
 
-enum Prim {
-    Ball { c: P3, r: P3, axes: [P3; 3] },
-    Path { pts: Vec<[f32; 4]>, flat: Option<(f32, P3)>, lo: P3, hi: P3 },
+pub(crate) enum Prim {
+    Ball {
+        c: P3,
+        r: P3,
+        axes: [P3; 3],
+    },
+    Path {
+        pts: Vec<[f32; 4]>,
+        flat: Option<(f32, P3)>,
+        lo: P3,
+        hi: P3,
+    },
+    /// Cut out by the outlines in pictures (`carve`).
+    Hull(crate::carve::Hull),
 }
 
-struct Op {
-    prim: Prim,
-    blend: f32,
-    cut: bool,
+pub(crate) struct Op {
+    pub prim: Prim,
+    pub blend: f32,
+    pub cut: bool,
 }
 
 /// Points on a Catmull-Rom curve through the given ones.
@@ -133,6 +144,7 @@ impl Prim {
     /// Distance to the surface, negative inside. Close to exact near the surface.
     fn distance(&self, p: P3) -> f32 {
         match self {
+            Prim::Hull(h) => h.distance(p),
             Prim::Ball { c, r, axes } => {
                 let q = sub(p, *c);
                 let q: P3 = std::array::from_fn(|k| dot(q, axes[k]));
@@ -176,7 +188,10 @@ impl Prim {
                 let a: P3 = std::array::from_fn(|k| dot(q, axes[k]) / r[k]);
                 (norm(a) - 1.0) * r[0].min(r[1]).min(r[2])
             }
-            Prim::Path { lo, hi, .. } => norm(std::array::from_fn(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0))),
+            Prim::Path { .. } | Prim::Hull(_) => {
+                let (lo, hi) = self.bounds();
+                norm(std::array::from_fn(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0)))
+            }
         }
     }
 
@@ -187,6 +202,7 @@ impl Prim {
                 (sub(*c, half), add(*c, half))
             }
             Prim::Path { lo, hi, .. } => (*lo, *hi),
+            Prim::Hull(h) => h.bounds(),
         }
     }
 }
@@ -276,6 +292,7 @@ fn ops(shape: &Shape) -> Result<Vec<Op>> {
 fn mirrored(p: &Prim) -> Prim {
     let m = |[x, y, z]: P3| [-x, y, z];
     match p {
+        Prim::Hull(_) => unreachable!("outlines are never mirrored"),
         Prim::Ball { c, r, axes } => Prim::Ball { c: m(*c), r: *r, axes: axes.map(m) },
         Prim::Path { pts, flat, lo, hi } => Prim::Path {
             pts: pts.iter().map(|&[x, y, z, r]| [-x, y, z, r]).collect(),
@@ -289,7 +306,7 @@ fn mirrored(p: &Prim) -> Prim {
 const BLOCK: usize = 16;
 
 /// Surface nets on a grid of which only the blocks near a shape are computed.
-fn surface(ops: &[Op], cell: f32) -> Result<Mesh> {
+pub(crate) fn surface(ops: &[Op], cell: f32) -> Result<Mesh> {
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for (a, b) in ops.iter().filter(|o| !o.cut).map(|o| o.prim.bounds()) {
         (lo, hi) = (std::array::from_fn(|k| lo[k].min(a[k])), std::array::from_fn(|k| hi[k].max(b[k])));
@@ -415,16 +432,20 @@ fn build(part: &Part) -> Result<Sculpted> {
     for (i, s) in part.shapes.iter().enumerate() {
         all.extend(ops(s).with_context(|| format!("shape {i}"))?);
     }
-    let mut mesh = surface(&all, part.cell)?;
+    Ok(Sculpted { name: part.name.clone(), mesh: finish(surface(&all, part.cell)?, part.faces) })
+}
+
+/// Down to the triangle budget, and closed.
+pub(crate) fn finish(mut mesh: Mesh, faces: usize) -> Mesh {
     crate::clean::split_non_manifold(&mut mesh);
-    if mesh.faces.len() > part.faces {
-        crate::simplify::simplify_with(&mut mesh, part.faces.max(16), true);
+    if mesh.faces.len() > faces {
+        crate::simplify::simplify_with(&mut mesh, faces.max(16), true);
         if !crate::clean::make_watertight(&mut mesh) {
             crate::clean::remove_bad_faces(&mut mesh);
         }
     }
     crate::clean::drop_unused_vertices(&mut mesh);
-    Ok(Sculpted { name: part.name.clone(), mesh })
+    mesh
 }
 
 /// One node and one material per part, turned to glTF's Y up.

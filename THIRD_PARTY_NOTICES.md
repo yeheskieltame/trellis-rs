@@ -13,7 +13,9 @@ This project ports or bundles work by others. Their license texts are in `licens
 | MLX (downloaded by `cargo xtask setup`, not stored here) | `.mlx-dist/` | [ml-explore/mlx](https://github.com/ml-explore/mlx), Apple | MIT |
 
 Model weights are downloaded by `trellis setup` and keep their own licenses: TRELLIS.2 (MIT),
-DINOv3 (Meta DINOv3 License, gated on Hugging Face), BiRefNet (MIT), Pixal3D (MIT).
+DINOv3 (Meta DINOv3 License, gated on Hugging Face), BiRefNet (MIT), Pixal3D (MIT),
+[TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo) by Voyager (MIT; its 1024 shape stage is
+[SMD-TRELLIS.2](https://huggingface.co/zjwfufu/SMD-TRELLIS.2) by Zhang et al., MIT).
 
 Also read while porting, thanks to their authors: [trellis2mlx](https://github.com/lyonsno/trellis2mlx) (MIT)
 and [trellis-mac](https://github.com/shivampkumar/trellis-mac) (MIT).

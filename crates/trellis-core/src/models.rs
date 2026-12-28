@@ -4,6 +4,8 @@ use crate::pipeline::{PipelineType, DINOV3_REPO, TRELLIS_REPO};
 use crate::pixal::PIXAL3D_REPO;
 
 pub const TRELLIS_IMAGE_LARGE_REPO: &str = "microsoft/TRELLIS-image-large";
+/// TRELLIS.2 Turbo by Voyager (MIT): the two shape flows distilled to 4 steps without guidance.
+pub const TURBO_REPO: &str = "voyager-so/TRELLIS.2-Turbo";
 pub const BIREFNET_REPO: &str = "ZhengPeng7/BiRefNet";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,16 @@ const ONLY_1024: &[ModelFile] = &[
     f(TRELLIS_REPO, "ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors", "texture flow 1024"),
 ];
 
+const TURBO_512: &[ModelFile] = &[
+    f(TURBO_REPO, "ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.json", "turbo shape flow 512"),
+    f(TURBO_REPO, "ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.safetensors", "turbo shape flow 512"),
+];
+
+const TURBO_1024: &[ModelFile] = &[
+    f(TURBO_REPO, "ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.json", "turbo shape flow 1024"),
+    f(TURBO_REPO, "ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.safetensors", "turbo shape flow 1024"),
+];
+
 /// Pixal3D's own files; the decoders and encoders are shared with TRELLIS.2.
 const ONLY_PIXAL3D: &[ModelFile] = &[
     f(PIXAL3D_REPO, "pipeline.json", "Pixal3D config"),
@@ -63,8 +75,9 @@ const ONLY_PIXAL3D: &[ModelFile] = &[
     f(PIXAL3D_REPO, "ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors", "Pixal3D texture flow 1024"),
 ];
 
-/// Files needed to run `pipeline` (with background removal).
-pub fn required(pipeline: PipelineType) -> Vec<ModelFile> {
+/// Files needed to run `pipeline` (with background removal). `turbo` swaps the shape flows, so the
+/// original ones are not needed.
+pub fn required(pipeline: PipelineType, turbo: bool) -> Vec<ModelFile> {
     let extra = match pipeline {
         PipelineType::P512 => ONLY_512,
         PipelineType::Cascade1024 => ONLY_1024,
@@ -72,7 +85,15 @@ pub fn required(pipeline: PipelineType) -> Vec<ModelFile> {
     };
     let own_flows = pipeline == PipelineType::Pixal3d;
     let shared = COMMON.iter().filter(|m| !(own_flows && m.repo == TRELLIS_REPO && m.file.contains("flow")));
-    shared.chain(extra).copied().collect()
+    let mut all: Vec<ModelFile> = shared.chain(extra).copied().collect();
+    if turbo && !own_flows {
+        all.retain(|m| !m.file.contains("img2shape"));
+        all.extend(TURBO_512);
+        if pipeline == PipelineType::Cascade1024 {
+            all.extend(TURBO_1024);
+        }
+    }
+    all
 }
 
 /// Every file the TRELLIS.2 pipelines need, without duplicates. Pixal3D is 22 GB more and optional.

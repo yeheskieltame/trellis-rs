@@ -100,6 +100,9 @@ pub struct GenerateParams {
     pub fov: f32,
     #[serde(default)]
     pub steps: Option<usize>,
+    /// Distilled shape models: about half the time (TRELLIS.2 pipelines only).
+    #[serde(default)]
+    pub turbo: bool,
     /// Also save the raw decoder output, to re-export later without inference.
     #[serde(default)]
     pub save_raw: Option<PathBuf>,
@@ -116,29 +119,23 @@ pub fn preview_path(glb: &Path) -> PathBuf {
 }
 
 /// Rough share of the total run time of each stage, for a progress percentage.
-fn stage_weights(pipeline: PipelineType) -> &'static [(&'static str, f32)] {
-    match pipeline {
-        PipelineType::Cascade1024 | PipelineType::Pixal3d => &[
-            ("encode", 1.0),
-            ("structure", 7.0),
-            ("shape", 5.0),
-            ("shape 1024", 44.0),
-            ("texture", 25.0),
-            ("decode", 9.0),
-            ("export", 9.0),
-        ],
-        PipelineType::P512 => {
-            &[("encode", 2.0), ("structure", 33.0), ("shape", 24.0), ("texture", 13.0), ("decode", 8.0), ("export", 20.0)]
-        }
-    }
+fn stage_weights(pipeline: PipelineType, turbo: bool) -> [(&'static str, f32); 7] {
+    let share = match (pipeline, turbo) {
+        (PipelineType::P512, false) => [2.0, 33.0, 24.0, 0.0, 13.0, 8.0, 20.0],
+        (PipelineType::P512, true) => [3.0, 47.0, 8.0, 0.0, 8.0, 11.0, 23.0],
+        (_, false) => [1.0, 7.0, 5.0, 44.0, 25.0, 9.0, 9.0],
+        (_, true) => [2.0, 15.0, 4.0, 16.0, 27.0, 18.0, 18.0],
+    };
+    let names = ["encode", "structure", "shape", "shape 1024", "texture", "decode", "export"];
+    std::array::from_fn(|i| (names[i], share[i]))
 }
 
-fn percent(pipeline: PipelineType, stage: &str, frac: f32) -> f32 {
-    let w = stage_weights(pipeline);
+fn percent(pipeline: PipelineType, turbo: bool, stage: &str, frac: f32) -> f32 {
+    let w = stage_weights(pipeline, turbo);
     let total: f32 = w.iter().map(|x| x.1).sum();
     let mut acc = 0.0;
     for (name, weight) in w {
-        if *name == stage {
+        if name == stage {
             return ((acc + weight * frac.clamp(0.0, 1.0)) / total * 100.0 * 10.0).round() / 10.0;
         }
         acc += weight;
@@ -179,7 +176,10 @@ pub fn check(p: &GenerateParams) -> Result<PipelineType> {
     if !p.image.is_file() {
         return Err(InvalidInput(format!("input image {} does not exist", p.image.display())).into());
     }
-    if let Some(m) = setup::missing(pipeline).first() {
+    if p.turbo && pipeline == PipelineType::Pixal3d {
+        return Err(InvalidInput("turbo works with the pipelines 1024_cascade and 512, not with pixal3d".into()).into());
+    }
+    if let Some(m) = setup::missing(pipeline, p.turbo).first() {
         return Err(trellis_core::hub::ModelMissing { repo: m.repo.into(), file: m.file.into() }.into());
     }
     Ok(pipeline)
@@ -196,12 +196,12 @@ pub fn generate(p: &GenerateParams, emit: &mut dyn FnMut(Value)) -> Result<Value
 
     let elapsed = |t0: &Instant| (t0.elapsed().as_secs_f32() * 10.0).round() / 10.0;
     emit(json!({ "type": "progress", "stage": "encode", "percent": 0.0, "elapsed_s": 0.0 }));
-    let opts = Options { seed: p.seed, steps: p.steps, pipeline_type: pipeline, fov: p.fov, ..Default::default() };
+    let opts = Options { seed: p.seed, steps: p.steps, turbo: p.turbo, pipeline_type: pipeline, fov: p.fov, ..Default::default() };
     let pipe = Pipeline::new(opts)?;
     let generated = pipe.run(&img, &mut |stage, i, n| {
         emit(json!({
             "type": "progress", "stage": stage, "step": i, "steps": n,
-            "percent": percent(pipeline, stage, i as f32 / n.max(1) as f32),
+            "percent": percent(pipeline, p.turbo, stage, i as f32 / n.max(1) as f32),
             "elapsed_s": elapsed(&t0),
         }));
     })?;
@@ -218,7 +218,7 @@ pub fn generate(p: &GenerateParams, emit: &mut dyn FnMut(Value)) -> Result<Value
     if let Some(path) = &p.save_raw {
         raw.save(path)?;
     }
-    emit(json!({ "type": "progress", "stage": "export", "percent": percent(pipeline, "export", 0.0), "elapsed_s": inference_s }));
+    emit(json!({ "type": "progress", "stage": "export", "percent": percent(pipeline, p.turbo, "export", 0.0), "elapsed_s": inference_s }));
     let (stats, preview) = export_and_preview(&raw, &p.export, &output, Some(&p.image))?;
     Ok(json!({
         "type": "result",
@@ -231,7 +231,7 @@ pub fn generate(p: &GenerateParams, emit: &mut dyn FnMut(Value)) -> Result<Value
         "voxels": raw.len(),
         "resolution": raw.resolution,
         "params": {
-            "image": absolute(&p.image), "pipeline": p.pipeline, "seed": p.seed, "steps": p.steps,
+            "image": absolute(&p.image), "pipeline": p.pipeline, "seed": p.seed, "steps": p.steps, "turbo": p.turbo,
             "faces": p.export.faces, "texture_size": p.export.texture_size, "remesh": p.export.remesh,
         },
         "timings_s": { "inference": inference_s, "export": ((elapsed(&t0) - inference_s) * 10.0).round() / 10.0, "total": elapsed(&t0) },
@@ -351,6 +351,38 @@ pub fn sculpt(input: &Path, output: Option<PathBuf>, preview: bool) -> Result<Va
         "type": "result", "ok": true, "output": absolute(&output), "bytes": bytes,
         "preview": preview.then(|| absolute(&png)), "parts": parts.collect::<Vec<_>>(),
         "timings_s": { "total": (t0.elapsed().as_secs_f32() * 100.0).round() / 100.0 },
+    }))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CarveJob {
+    #[serde(default)]
+    pub output: Option<PathBuf>,
+    #[serde(flatten)]
+    pub carve: trellis_mesh::carve::Carve,
+}
+
+pub fn carve(job: &CarveJob, preview: bool) -> Result<Value> {
+    let t0 = Instant::now();
+    let c = &job.carve;
+    for p in [Some(&c.front), c.left.as_ref(), c.right.as_ref(), c.back.as_ref()].into_iter().flatten() {
+        if !p.is_file() {
+            return Err(InvalidInput(format!("picture {} does not exist", p.display())).into());
+        }
+    }
+    let output = job.output.clone().unwrap_or_else(|| c.front.with_extension("glb"));
+    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let (bytes, faces, seen) = trellis_mesh::carve::carve(c, &output).map_err(|e| InvalidInput(format!("{e:#}")))?;
+    let png = preview_path(&output);
+    if preview {
+        preview_glb(&output, &png, &PreviewOptions::default(), Some(&c.front))?;
+    }
+    Ok(json!({
+        "type": "result", "ok": true, "output": absolute(&output), "bytes": bytes, "faces": faces,
+        "seen": (seen * 100.0).round() / 100.0, "preview": preview.then(|| absolute(&png)),
+        "timings_s": { "total": (t0.elapsed().as_secs_f32() * 10.0).round() / 10.0 },
     }))
 }
 

@@ -17,7 +17,7 @@ use crate::dinov3::DinoV3;
 use crate::flow::FlowDit;
 use crate::hub;
 use crate::imageops::{crop_premultiply, limit_size, resize_lanczos, Image8};
-use crate::models::BIREFNET_REPO;
+use crate::models::{BIREFNET_REPO, TURBO_REPO};
 use crate::naf::Naf;
 use crate::pixal::{self, Camera, PIXAL3D_REPO};
 use crate::sampler::{sample, DitDenoiser, SamplerParams};
@@ -92,6 +92,8 @@ pub struct Options {
     pub rembg_repo: String,
     /// Horizontal field of view of the photo in degrees. Only Pixal3D uses it.
     pub fov: f32,
+    /// Distilled shape flows and second order steps: about half the time, the finest detail gets softer.
+    pub turbo: bool,
 }
 
 /// A normal lens. Phones see about 65 degrees, product renders often 30.
@@ -106,6 +108,7 @@ impl Default for Options {
             pipeline_type: PipelineType::Cascade1024,
             rembg_repo: BIREFNET_REPO.to_string(),
             fov: DEFAULT_FOV,
+            turbo: false,
         }
     }
 }
@@ -136,8 +139,10 @@ pub struct Pipeline {
 
 fn timed<T>(label: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let t0 = Instant::now();
+    let _ = mlx_rs::memory::reset_peak_memory();
     let out = f()?;
-    tracing::info!("{label}: {:.2}s", t0.elapsed().as_secs_f32());
+    let peak = mlx_rs::memory::peak_memory().unwrap_or(0) as f64 / 1e9;
+    tracing::info!("{label}: {:.2}s, {peak:.1} GB", t0.elapsed().as_secs_f32());
     Ok(out)
 }
 
@@ -166,6 +171,18 @@ impl Pipeline {
             args.models.retain(|name, _| !name.contains("flow_model"));
             own.models.extend(args.models);
             args = own;
+        } else if opts.turbo {
+            for (name, path) in args.models.iter_mut().filter(|(name, _)| name.starts_with("shape_slat_flow_model")) {
+                anyhow::ensure!(path.starts_with("ckpts/"), "unexpected path {path} for {name}");
+                *path = format!("{TURBO_REPO}/{path}");
+            }
+            // The settings these weights were distilled for.
+            let shape = &mut args.shape_slat_sampler.params;
+            (shape.steps, shape.guidance_strength) = (4, 1.0);
+            // Closer to the converged solution than the original's 12 Euler steps (`examples/sampler_sweep.rs`).
+            // The structure stage does not take fewer steps well, so it stays as it is.
+            let texture = &mut args.tex_slat_sampler.params;
+            (texture.steps, texture.multistep) = (6, true);
         }
         Ok(Self { args, opts })
     }

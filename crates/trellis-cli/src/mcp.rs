@@ -37,7 +37,8 @@ improved in seconds: inspect_model lists what is wrong with it and which option 
 reduces polygons, bakes normal maps, makes levels of detail, remeshes, smooths, mirrors and resizes. \
 pack_model does the whole finish for a game in one call: light model with normal map, levels of detail, \
 collision hulls and a beauty render in one folder. rig_model gives a standing figure a skeleton, weights and a \
-walk, film_model makes a video of it. Without a photo a character can be built from text: sculpt_model turns a \
+walk, film_model makes a video of it. carve_model makes a model from a front and a side \
+picture in about a second without any AI model. Without a photo a character can be built from text: sculpt_model turns a \
 JSON list of soft shapes into heads, hands and hair, paint_model colours models from drawn views. \
 read_guide returns the full guide: which tool for which job, JSON formats of sculpt_model and paint_model, errors.";
 
@@ -51,7 +52,8 @@ enum Work {
     Film(FilmJob),
     Sculpt { input: PathBuf, output: Option<PathBuf> },
     Paint { input: PathBuf, output: Option<PathBuf> },
-    Setup,
+    Carve(run::CarveJob),
+    Setup { turbo: bool },
 }
 
 #[derive(Clone)]
@@ -124,8 +126,9 @@ fn worker(jobs: Arc<Jobs>, rx: mpsc::Receiver<(String, Work)>) {
             Work::Rig(p) => rig::rig(p),
             Work::Film(p) => rig::film(p),
             Work::Sculpt { input, output } => run::sculpt(input, output.clone(), true),
+            Work::Carve(p) => run::carve(p, true),
             Work::Paint { input, output } => run::paint(input, output.clone(), true),
-            Work::Setup => setup_all(&mut emit),
+            Work::Setup { turbo } => setup_all(*turbo, &mut emit),
         }));
         let (status, result) = match outcome {
             Ok(Ok(v)) => ("done", v),
@@ -139,9 +142,9 @@ fn worker(jobs: Arc<Jobs>, rx: mpsc::Receiver<(String, Work)>) {
     }
 }
 
-fn setup_all(emit: &mut dyn FnMut(Value)) -> Result<Value> {
+fn setup_all(turbo: bool, emit: &mut dyn FnMut(Value)) -> Result<Value> {
     for _ in 0..3 {
-        let todo: Vec<_> = setup::status(None).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect();
+        let todo: Vec<_> = setup::status(None, turbo).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect();
         if todo.is_empty() {
             break;
         }
@@ -164,6 +167,7 @@ fn schema_generate() -> Value {
             "fov": { "type": "number", "default": trellis_core::pipeline::DEFAULT_FOV, "description": "Horizontal field of view of the photo in degrees, only for pixal3d: about 65 for a phone, 30 to 40 for a product shot." },
             "seed": { "type": "integer", "default": 42 },
             "steps": { "type": "integer", "description": "Sampling steps per stage (default 12)." },
+            "turbo": { "type": "boolean", "default": false, "description": "Distilled shape models: about half the time. As good at 512, very fine detail gets softer at 1024. Needs download_models with turbo once (5 GB). Not for pixal3d." },
             "faces": { "type": "integer", "default": 1000000, "description": "Target face count of the final mesh." },
             "texture_size": { "type": "integer", "default": 4096 },
             "remesh": { "type": "boolean", "default": true },
@@ -344,6 +348,22 @@ fn tools() -> Value {
             "inputSchema": plan("Absolute path of the .json with models, pictures and textures.")
         },
         {
+            "name": "carve_model",
+            "description": "Make a coloured .glb from pictures without any AI model, in seconds on the CPU: the outlines from the front and the side cut the shape, the pictures paint it. Needs no download. Pictures: transparent or plain light background, taken straight on, the whole object at the same height in each. A front picture alone gives a rounded relief, front and side a full shape. Hollows no outline shows stay filled: use generate_3d or sculpt_model for those.",
+            "inputSchema": { "type": "object", "properties": {
+                "front": path("Absolute path of the picture from the front."),
+                "left": path("Its left side: a figure looks to the left in this picture."),
+                "right": path("Its right side: a figure looks to the right in this picture. One side is enough."),
+                "back": path("The picture from behind. Without it the front shows through."),
+                "output": path("Absolute path of the .glb to write (default: <front>.glb)."),
+                "height": { "type": "number", "default": 1, "description": "Metres." },
+                "depth": { "type": "number", "description": "Without a side picture: depth as a share of the width (default: as deep as the outline is round)." },
+                "square": { "type": "number", "default": 0, "minimum": 0, "maximum": 1, "description": "0 rounds the shape between the outlines, 1 keeps it square as a box." },
+                "faces": { "type": "integer", "default": 20000 }, "texture_size": { "type": "integer", "default": 2048 },
+                "wait_seconds": wait.clone()
+            }, "required": ["front"], "additionalProperties": false }
+        },
+        {
             "name": "read_guide",
             "description": "The full guide to these tools (Markdown): which one for which job, the JSON formats of sculpt_model and paint_model, results, errors, and the companion tools.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -356,7 +376,9 @@ fn tools() -> Value {
         {
             "name": "download_models",
             "description": "Download all missing model files (about 15 GB the first time) into the Hugging Face cache. Returns a job id. DINOv3 is gated: a human must accept its license on huggingface.co and log in (`hf auth login`) first.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "inputSchema": { "type": "object", "properties": {
+                "turbo": { "type": "boolean", "default": false, "description": "Get the fast shape models for generate_3d with turbo instead of the original ones." }
+            }, "additionalProperties": false }
         }
     ])
 }
@@ -438,7 +460,7 @@ impl Server {
     fn start_job(&self, kind: &'static str, work: Work, args: &Value) -> Result<Value> {
         let id = self.submit(kind, work);
         // Edits take seconds, the rest minutes.
-        let wait = if matches!(kind, "edit" | "pack" | "rig" | "film" | "sculpt" | "paint") { MAX_WAIT_S } else { 0 };
+        let wait = if matches!(kind, "edit" | "pack" | "rig" | "film" | "sculpt" | "paint" | "carve") { MAX_WAIT_S } else { 0 };
         let job = self.jobs.wait(&id, wait_arg(args, wait)).context("job vanished")?;
         self.job_response(&job)
     }
@@ -489,12 +511,13 @@ impl Server {
                 pack::check(&p)?;
                 self.start_job("pack", Work::Pack(p), &args)
             }
-            "rig_model" | "film_model" | "sculpt_model" | "paint_model" => {
+            "rig_model" | "film_model" | "sculpt_model" | "paint_model" | "carve_model" => {
                 if let Some(p) = params.as_object_mut() {
                     p.remove("wait_seconds");
                 }
                 let work = match name {
                     "rig_model" => Work::Rig(serde_json::from_value(params).map_err(invalid)?),
+                    "carve_model" => Work::Carve(serde_json::from_value(params).map_err(invalid)?),
                     "film_model" => Work::Film(serde_json::from_value(params).map_err(invalid)?),
                     _ => {
                         let output = params["output"].as_str().map(PathBuf::from);
@@ -509,6 +532,7 @@ impl Server {
                 let kind = match &work {
                     Work::Rig(_) => "rig",
                     Work::Film(_) => "film",
+                    Work::Carve(_) => "carve",
                     Work::Sculpt { .. } => "sculpt",
                     _ => "paint",
                 };
@@ -518,7 +542,7 @@ impl Server {
                 let input = args["input"].as_str().context("input is required")?;
                 Ok(text_result(&run::inspect(input.as_ref())?, false))
             }
-            "download_models" => self.start_job("setup", Work::Setup, &args),
+            "download_models" => self.start_job("setup", Work::Setup { turbo: args["turbo"].as_bool().unwrap_or(false) }, &args),
             "get_job" => {
                 let id = args["job_id"].as_str().context("job_id is required")?;
                 let job = self.jobs.wait(id, wait_arg(&args, MAX_WAIT_S)).ok_or_else(|| errors::InvalidInput(format!("no job {id}")))?;

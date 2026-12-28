@@ -9,7 +9,7 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
   prebuilt release unpacked in `.mlx-dist` by `cargo xtask setup`, linked through the patched `vendor/mlx-sys`; never edit vendor/).
   `pipeline.rs` orchestrates (`512` and `1024_cascade`), `flow.rs` is the DiT shared by all three
   flows, `kernels.rs` holds fused Metal kernels, `slat_decoder.rs`/`spconv.rs`/`sparse.rs` the sparse
-  decoders, `dinov3.rs` the image encoder, `pixal.rs`/`naf.rs` the Pixal3D pipeline (`--pipeline pixal3d`), `imageops.rs` Pillow-exact resizes, `models.rs` the list
+  decoders, `sampler.rs` Euler as the original and second order steps for `turbo`, `dinov3.rs` the image encoder, `pixal.rs`/`naf.rs` the Pixal3D pipeline (`--pipeline pixal3d`), `imageops.rs` Pillow-exact resizes, `models.rs` the list
   of model files, `hub.rs` the Hugging Face cache lookup.
 - `crates/trellis-mesh`: CPU mesh side (rayon): dual-grid extraction, hole filling, BVH, remesh,
   QEM simplification, UV unwrap (`uv/`: chart clustering, ARAP flattening, bitmap packing), texture bake + Telea inpaint, GLB
@@ -18,7 +18,7 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
   loader), `asset.rs` (writers), `clean.rs` (weld, winding, parts, watertight repair, smooth,
   mirror, report), `hidden.rs` (faces never seen from outside), `transfer.rs` (bakes colour, normal
   and occlusion maps from one mesh to another), `sculpt.rs` (soft shapes from JSON, surface nets), `paint.rs` (projects
-  pictures onto a model), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
+  pictures onto a model), `carve.rs` (outlines in pictures to a model: a Poisson balloon, then `sculpt`'s surface and `paint`), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
   `motion` the walk and BoneDry clips, `write` puts them into a GLB and freezes poses).
 - `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
   (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `studio/`

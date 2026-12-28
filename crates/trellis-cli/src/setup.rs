@@ -47,17 +47,24 @@ fn file_size(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
 }
 
-/// Status of every file `pipeline` needs (both TRELLIS.2 pipelines when `None`).
-pub fn status(pipeline: Option<PipelineType>) -> Vec<(ModelFile, Option<PathBuf>)> {
+/// Status of every file `pipeline` needs (both TRELLIS.2 pipelines when `None`), with the fast shape
+/// models instead of the original ones when `turbo`.
+pub fn status(pipeline: Option<PipelineType>, turbo: bool) -> Vec<(ModelFile, Option<PathBuf>)> {
     let files = match pipeline {
-        Some(p) => models::required(p),
+        Some(p) => models::required(p, turbo),
+        None if turbo => {
+            let mut all = models::required(PipelineType::Cascade1024, true);
+            let more = models::required(PipelineType::P512, true).into_iter().filter(|m| !all.contains(m)).collect::<Vec<_>>();
+            all.extend(more);
+            all
+        }
         None => models::all(),
     };
     files.into_iter().map(|m| (m, hub::resolve(m.repo, m.file).ok())).collect()
 }
 
-pub fn missing(pipeline: PipelineType) -> Vec<ModelFile> {
-    status(Some(pipeline)).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect()
+pub fn missing(pipeline: PipelineType, turbo: bool) -> Vec<ModelFile> {
+    status(Some(pipeline), turbo).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect()
 }
 
 fn sysctl(key: &str) -> Option<String> {
@@ -68,7 +75,7 @@ fn sysctl(key: &str) -> Option<String> {
 /// Machine, model and readiness report.
 pub fn doctor() -> Value {
     let memory_gb = sysctl("hw.memsize").and_then(|s| s.parse::<u64>().ok()).map(|b| b as f64 / (1u64 << 30) as f64);
-    let files: Vec<Value> = status(None)
+    let files: Vec<Value> = status(None, false)
         .iter()
         .map(|(m, p)| {
             json!({
@@ -77,7 +84,8 @@ pub fn doctor() -> Value {
             })
         })
         .collect();
-    let ready = |p| missing(p).is_empty();
+    let ready = |p| missing(p, false).is_empty();
+    let fast = |p| missing(p, true).is_empty();
     let arch_ok = std::env::consts::ARCH == "aarch64" && std::env::consts::OS == "macos";
     json!({
         "type": "doctor",
@@ -91,7 +99,10 @@ pub fn doctor() -> Value {
             "supported": arch_ok,
         },
         "huggingface": { "cache": hub::cache_dir(), "token": hf_token().is_some() },
-        "ready": { "1024_cascade": ready(PipelineType::Cascade1024), "512": ready(PipelineType::P512), "pixal3d": ready(PipelineType::Pixal3d) },
+        "ready": {
+            "1024_cascade": ready(PipelineType::Cascade1024), "512": ready(PipelineType::P512), "pixal3d": ready(PipelineType::Pixal3d),
+            "1024_cascade_turbo": fast(PipelineType::Cascade1024), "512_turbo": fast(PipelineType::P512),
+        },
         "typical_seconds_m5_16gb": { "1024_cascade": 380, "512": 75 },
         "files": files,
         "companions": companions(),
