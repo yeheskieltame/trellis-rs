@@ -18,13 +18,13 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
   loader), `asset.rs` (writers), `clean.rs` (weld, winding, parts, watertight repair, smooth,
   mirror, report), `hidden.rs` (faces never seen from outside), `transfer.rs` (bakes colour, normal
   and occlusion maps from one mesh to another), `sculpt.rs` (soft shapes from JSON, surface nets), `paint.rs` (projects
-  pictures onto a model), `carve.rs` (outlines in pictures to a model: a Poisson balloon, then `sculpt`'s surface and `paint`), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
+  pictures onto a model), `quads.rs` (closes, straightens and judges quad layouts), `carve.rs` (outlines in pictures to a model: a Poisson balloon, then `sculpt`'s surface and `paint`), `rig/` (`solid` filled voxels, `skeleton` from the shape, `skin` weights along the inside,
   `motion` the walk and BoneDry clips, `write` puts them into a GLB and freezes poses).
 - `crates/trellis-cli`: the `trellis` binary. `run.rs` (jobs shared by CLI and MCP), `mcp.rs`
-  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `studio/`
-  (Trellis Studio, the window: `mod.rs` state, jobs and pages, `viewer.rs` the wgpu renderer with its WGSL,
+  (stdio MCP server), `setup.rs` (downloads, doctor), `errors.rs` (stable error codes), `pack.rs` (`trellis pack`: calls Hullyeah and Jolteon), `rig.rs` (`trellis rig` and `film`), `quads.rs` (asks Hullyeah for quad layouts, picks the best), `studio/`
+  (Trellis Studio, the window: `mod.rs` state, jobs and pages, `photo.rs` the page that makes a model, `system.rs` models and tools, `viewer.rs` the wgpu renderer with its WGSL,
   `widgets.rs` colours and controls, `lang.rs` English to Indonesian; egui and wgpu, no web page).
-- `crates/xtask`: the chores (`cargo xtask setup`, `ranger`, `bench`). No shell scripts in this repo: add chores here.
+- `crates/xtask`: the chores (`cargo xtask setup`, `tools`, `ranger`, `bench`). No shell scripts in this repo: add chores here.
 - `examples/ranger`: a whole character without an image to 3D model; `cargo xtask ranger` rebuilds it and is the end to end check of
   `sculpt`, `paint`, `rig` and `film`.
 - `bench/`: compares image to 3D models on real objects with known shape (`bench/README.md`). Its Python runs the
@@ -40,6 +40,8 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
   (`transfer::Source::new(.., oriented: false)`).
 - `simplify_with(.., optimal: false)` must stay bit-exact with CuMesh (test `simplify_matches_reference`); speed work goes
   into `optimal: true`. After changes there run `examples/simplify_error.rs`, after changes in `uv/` run `examples/uv_quality.rs`.
+- A quad is two triangles in a row, `[a, b, c]` and `[a, c, d]`; steps that reorder or drop single faces break that
+  (`quads::pairs` finds out). A new option of the CLI also gets its place in Studio and in the MCP tool.
 - `clean::make_watertight` relies on every step keeping each edge balanced (walked as often one way
   as the other). Deleting single faces breaks that; collapse or flip instead.
 - Call `trellis_core::init()` first in every binary or example (turns off MLX's TF32 matmuls).
@@ -64,6 +66,7 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
 cargo build --release                       # target/release/trellis
 cargo test -p trellis-mesh --release        # mesh unit tests
 cargo test -p trellis-cli studio -- --ignored   # presses through Studio without a screen, pictures in target/studio
+                                            # TRELLIS_REAL=1: also with the real models, a minute more
 ./target/release/examples/parity_flow       # after: reference/.venv/bin/python parity/ref_flow.py
 cargo xtask setup                           # fresh machine: MLX, build, link ~/.local/bin/trellis
 ```

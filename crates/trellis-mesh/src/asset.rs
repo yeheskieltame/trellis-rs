@@ -18,6 +18,8 @@ pub struct Asset {
     pub factors: ([f32; 4], f32, f32),
     pub double_sided: bool,
     pub alpha_blend: bool,
+    /// Every two triangles in a row are a quad: OBJ gets it whole, GLB a note about it.
+    pub quads: bool,
 }
 
 pub fn encode_png(data: &[u8], size: u32, channels: u32) -> Result<Vec<u8>> {
@@ -77,6 +79,7 @@ impl Asset {
                 factors: Some(factors),
                 alpha_blend: self.alpha_blend,
                 double_sided: self.double_sided,
+                quads: self.quads,
             },
             path,
         )
@@ -97,9 +100,26 @@ impl Asset {
         for n in &m.normals {
             writeln!(f, "vn {} {} {}", n[0], n[1], n[2])?;
         }
-        for t in &m.faces {
-            let c = t.map(|i| if m.uvs.is_empty() { format!("{0}//{0}", i + 1) } else { format!("{0}/{0}/{0}", i + 1) });
-            writeln!(f, "f {} {} {}", c[0], c[1], c[2])?;
+        let mut face = |corners: &[u32]| {
+            write!(f, "f")?;
+            for i in corners.iter().map(|i| i + 1) {
+                if m.uvs.is_empty() {
+                    write!(f, " {i}//{i}")?;
+                } else {
+                    write!(f, " {i}/{i}/{i}")?;
+                }
+            }
+            writeln!(f)
+        };
+        if self.quads {
+            for (pair, quad) in m.faces.chunks(2).zip(crate::quads::pairs(&m.faces)) {
+                match quad {
+                    Some(q) => face(&q)?,
+                    None => pair.iter().try_for_each(|t| face(t))?,
+                }
+            }
+        } else {
+            m.faces.iter().try_for_each(|t| face(t))?;
         }
         f.flush()?;
         let (c, metallic, roughness) = self.factors;

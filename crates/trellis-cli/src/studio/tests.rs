@@ -42,14 +42,21 @@ fn picture(h: &mut Window, name: &str) {
 fn finish(h: &mut Window) {
     let since = Instant::now();
     while h.state().job.is_some() {
-        assert!(since.elapsed().as_secs() < 60, "the job hangs");
+        assert!(since.elapsed().as_secs() < if real_models() { 600 } else { 60 }, "the job hangs");
         std::thread::sleep(Duration::from_millis(20));
         h.step();
     }
     h.run_steps(50);
 }
 
+/// `TRELLIS_REAL=1` lets the models themselves work, for a minute or two.
+fn real_models() -> bool {
+    std::env::var_os("TRELLIS_REAL").is_some()
+}
+
 fn press(h: &mut Window, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(12);
     h.get_by_label(label).click();
     h.run_steps(4);
 }
@@ -142,7 +149,7 @@ fn a_photo_becomes_a_model_or_says_why_not() {
 
     fake(r#"echo '{"ok":false,"error":{"message":"not enough memory"}}' > "$last""#);
     h.state_mut().take(vec![photo.clone()]);
-    h.state_mut().photo.as_mut().unwrap().ready = [Some(true); 2];
+    h.state_mut().photo.as_mut().unwrap().ready = photo::Ready { gb: [0.0; 4], fast_turbo: true };
     h.run_steps(20);
     press(&mut h, "Buat model 3D");
     finish(&mut h);
@@ -257,7 +264,7 @@ echo '{"type":"result","ok":false}' > "$last""#;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     h.state_mut().exe = script;
     h.state_mut().take(vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ranger/views/front.jpg")]);
-    h.state_mut().photo.as_mut().unwrap().ready = [None, None];
+    h.state_mut().photo.as_mut().unwrap().ready = photo::Ready { gb: [15.0; 4], fast_turbo: false };
     h.run_steps(40);
     press(&mut h, "Download the models, 15 GB");
     std::thread::sleep(Duration::from_millis(500));
@@ -266,6 +273,138 @@ echo '{"type":"result","ok":false}' > "$last""#;
     finish(&mut h);
     assert!(h.state().toast.as_ref().is_some_and(|t| t.kind == Kind::Good && t.title.contains("done")));
     assert!(h.state().photo.is_some());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn example(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ranger").join(file)
+}
+
+fn good(h: &Window) {
+    let toast = h.state().toast.as_ref().expect("a message");
+    assert!(toast.kind == Kind::Good, "{}: {}", toast.title, toast.text);
+}
+
+/// Pictures from the front and the side become a figure that walks, all with the real work.
+#[test]
+#[ignore = "needs a GPU"]
+fn outlines_become_a_walking_figure() {
+    let (mut h, _turn, home) = window([1280.0, 820.0], false);
+    h.state_mut().take(vec![example("views/side.jpg"), example("views/front.jpg")]);
+    h.run_steps(30);
+    let p = h.state().photo.as_ref().unwrap();
+    assert!(p.way == photo::Way::Outlines && p.sides.iter().map(Option::is_some).eq([true, true, false, false]));
+    assert_eq!(name(&p.front()), "front.jpg");
+    // One more picture goes to its own place, and out again.
+    h.state_mut().take(vec![example("views/back.jpg")]);
+    h.run_steps(10);
+    picture(&mut h, "18-outlines");
+    assert!(h.state().photo.as_ref().unwrap().sides[2].is_some());
+    press(&mut h, "Remove Back");
+    assert!(h.state().photo.as_ref().unwrap().sides[2].is_none());
+    let p = h.state_mut().photo.as_mut().unwrap();
+    (p.film, p.height) = (false, "abc".into());
+    press(&mut h, "Make 3D model");
+    assert!(h.state().job.is_none() && h.state().toast.as_ref().is_some_and(|t| t.kind == Kind::Bad), "nonsense is refused");
+    h.state_mut().photo.as_mut().unwrap().height = "1.8".into();
+    press(&mut h, "Make 3D model");
+    finish(&mut h);
+    good(&h);
+    let made: Vec<Origin> = h.state().versions.iter().map(|v| v.origin).collect();
+    assert_eq!(made, [Origin::Original, Origin::Rigged]);
+    assert!((h.state().versions[0].info.size[1] - 1.8).abs() < 0.02 && !h.state().versions[1].clips.is_empty());
+    picture(&mut h, "19-carved");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU, and with TRELLIS_REAL=1 the models and a release build"]
+fn a_real_photo_becomes_a_walking_figure() {
+    if !real_models() {
+        return;
+    }
+    let (mut h, _turn, home) = window([1280.0, 820.0], false);
+    h.state_mut().exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/trellis");
+    h.state_mut().take(vec![example("views/front.jpg")]);
+    h.run_steps(20);
+    press(&mut h, "Fast");
+    h.state_mut().photo.as_mut().unwrap().film = false;
+    press(&mut h, "Make 3D model");
+    std::thread::sleep(Duration::from_secs(15));
+    h.run_steps(20);
+    picture(&mut h, "24-real-running");
+    finish(&mut h);
+    good(&h);
+    let made: Vec<Origin> = h.state().versions.iter().map(|v| v.origin).collect();
+    assert_eq!(made, [Origin::Original, Origin::Edit(1), Origin::Rigged]);
+    picture(&mut h, "25-real");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU, and `cargo xtask tools`"]
+fn a_model_gets_quads() {
+    let (mut h, _turn, home) = window([1280.0, 820.0], false);
+    press(&mut h, "Try it with Rowan");
+    finish(&mut h);
+    press(&mut h, "Repair");
+    press(&mut h, "Quads");
+    assert!(h.state().form.quads);
+    h.run_steps(20);
+    picture(&mut h, "20-quads-form");
+    press(&mut h, "1,500");
+    press(&mut h, "Apply");
+    finish(&mut h);
+    good(&h);
+    let v = &h.state().versions[1];
+    assert!(v.info.quads && (1000..2600).contains(&(v.info.mesh.faces / 2)), "{} triangles", v.info.mesh.faces);
+    h.state_mut().viewer.wire = true;
+    h.state_mut().toast = None;
+    h.run_steps(3);
+    picture(&mut h, "21-quads");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_page_of_models_and_tools() {
+    let (mut h, _turn, home) = window([900.0, 600.0], true);
+    press(&mut h, "Model dan alat");
+    assert!(h.state().system.is_some());
+    h.run_steps(30);
+    picture(&mut h, "22-system");
+    let line = h.get_by_label("Baris untuk Claude");
+    line.scroll_to_me();
+    h.run_steps(20);
+    press(&mut h, "Baris untuk Claude");
+    good(&h);
+    h.run_steps(10);
+    picture(&mut h, "23-system-below");
+    press(&mut h, "Tutup");
+    assert!(h.state().system.is_none());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// A sculpture, a painting that is none, and a Sculta script when Sculta is here.
+#[test]
+#[ignore = "needs a GPU"]
+fn descriptions_open_as_models() {
+    let (mut h, _turn, home) = window([1280.0, 820.0], false);
+    h.state_mut().take(vec![example("head.json")]);
+    finish(&mut h);
+    good(&h);
+    assert_eq!(name(&h.state().versions[0].main), "head.glb");
+    let other = home.join("other.json");
+    std::fs::write(&other, "{}").unwrap();
+    h.state_mut().take(vec![other]);
+    finish(&mut h);
+    assert!(h.state().toast.as_ref().unwrap().text.contains("neither"));
+    if setup::find_tool("sculta").is_some() {
+        h.state_mut().take(vec![example("legs.sculta")]);
+        finish(&mut h);
+        good(&h);
+        assert_eq!(h.state().versions.len(), 1);
+    }
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -283,7 +422,10 @@ fn progress_is_said_in_words() {
 #[test]
 fn a_film_is_made_of_whole_loops() {
     let clip = ("walk".to_string(), 1.13);
-    let job = film_job(Path::new("a.glb"), Path::new("b.mp4"), Some(&clip)).unwrap();
+    let job = film_job(Path::new("a.glb"), Path::new("b.mp4"), Some(&clip), FilmForm::default()).unwrap();
     assert!((job.seconds / 1.13 - 5.0).abs() < 1e-3);
-    assert!(film_job(Path::new("a.glb"), Path::new("b.mp4"), None).is_ok());
+    assert!(film_job(Path::new("a.glb"), Path::new("b.mp4"), None, FilmForm::default()).is_ok());
+    let wide = FilmForm { seconds: 10.0, turn: 0, gif: true, size: [1920, 1080] };
+    let job = film_job(Path::new("a.glb"), Path::new("b.gif"), None, wide).unwrap();
+    assert_eq!((job.seconds, job.sweep, job.width, job.height), (10.0, 0.0, 1920, 1080));
 }

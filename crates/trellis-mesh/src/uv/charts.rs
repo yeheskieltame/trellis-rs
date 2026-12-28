@@ -13,12 +13,20 @@ pub struct ChartParams {
     pub global_iterations: u32,
     pub area_penalty_weight: f32,
     pub perimeter_area_ratio_weight: f32,
+    /// Every two faces in a row are a quad and stay in one chart.
+    pub quads: bool,
 }
 
 /// `CuMesh.compute_charts` defaults (`cumesh.py:361-369`). `refine_iterations = 0`.
 impl Default for ChartParams {
     fn default() -> Self {
-        Self { cone_thresh: std::f32::consts::FRAC_PI_2, global_iterations: 1, area_penalty_weight: 0.1, perimeter_area_ratio_weight: 1e-4 }
+        Self {
+            cone_thresh: std::f32::consts::FRAC_PI_2,
+            global_iterations: 1,
+            area_penalty_weight: 0.1,
+            perimeter_area_ratio_weight: 1e-4,
+            quads: false,
+        }
     }
 }
 
@@ -125,8 +133,9 @@ pub fn compute_charts(v: &[[f32; 3]], f: &[[u32; 3]], params: &ChartParams) -> C
         .unzip();
     let adj = manifold_face_adjacency(v, f);
 
-    let mut chart: Vec<u32> = (0..nf as u32).collect();
-    let mut nc = nf;
+    let each = if params.quads { 2 } else { 1 };
+    let mut chart: Vec<u32> = (0..nf as u32).map(|f| f / each).collect();
+    let mut nc = nf.div_ceil(each as usize);
     for _ in 0..params.global_iterations {
         let mut live = adj.clone();
         let mut passes = 0;

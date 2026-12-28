@@ -60,6 +60,8 @@ pub struct Model {
     pub clips: Vec<String>,
     /// Where the vertices of a GLB came from, as loaded.
     pub placed: Vec<Placed>,
+    /// Every two triangles in a row are a quad (written by `edit --quads`).
+    pub quads: bool,
 }
 
 /// One primitive of a GLB in a [`Model`].
@@ -278,7 +280,9 @@ fn load_glb(bytes: &[u8]) -> Result<Model> {
     let default_material = materials.len() as u32;
     materials.push(Material { metallic: 1.0, ..Default::default() });
 
-    let mut out = Model { materials, ..Default::default() };
+    let mut meshes = doc["meshes"].as_array().into_iter().flatten().peekable();
+    let quads = meshes.peek().is_some() && meshes.all(|m| m["extras"]["quads"] == true);
+    let mut out = Model { materials, quads, ..Default::default() };
     for (key, label) in [("animations", "animations"), ("skins", "skeleton and skin weights")] {
         if doc[key].as_array().is_some_and(|a| !a.is_empty()) {
             out.dropped.push(label.into());
@@ -426,7 +430,7 @@ fn load_mtl(path: &Path, out: &mut Vec<Material>) {
 }
 
 fn load_obj(text: &str, dir: &Path) -> Result<Model> {
-    let mut out = Model { materials: vec![Material::default()], ..Default::default() };
+    let mut out = Model { materials: vec![Material::default()], quads: true, ..Default::default() };
     let (mut v, mut vt, mut vn) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = rustc_hash::FxHashMap::default();
     let mut current = 0u32;
@@ -475,6 +479,7 @@ fn load_obj(text: &str, dir: &Path) -> Result<Model> {
                         out.mesh.vertices.len() as u32 - 1
                     }));
                 }
+                out.quads &= poly.len() == 4;
                 for k in 1..poly.len().saturating_sub(1) {
                     out.mesh.faces.push([poly[0], poly[k], poly[k + 1]]);
                     out.face_material.push(current);

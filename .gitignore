@@ -1,6 +1,7 @@
 /target
 /out
 /.mlx-dist
+/.tools
 /reference
 /parity/data
 .DS_Store

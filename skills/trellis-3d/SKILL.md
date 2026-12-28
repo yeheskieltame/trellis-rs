@@ -19,6 +19,7 @@ Same weights and same results as the original PyTorch release.
 | a walking figure for a game | `edit --faces 15000 --normal-map`, then `rig`, then `pack` the rigged file: the walk is in `<name>.animated.glb` |
 | to know what is wrong with a model | `inspect`, then `edit` with the options it advises |
 | fewer polygons | `edit --faces N --normal-map` |
+| quads, clean topology, retopology | `edit --quads 5000 --normal-map -o x.obj` |
 | LODs, another size or format | `edit` |
 | to print it | `edit --remesh 256 --ground --size 0.1 -o print.stl` for 10 cm, check `after.watertight` and `after.parts` |
 | a figure that walks | `inspect` says whether it already does (`skeleton`, `clips`). If not: `rig`. Repair with `edit` first, never after (it drops the skeleton) |
@@ -121,6 +122,7 @@ and duplicate faces, dust, winding) always runs unless `--no-clean`.
 | option | effect |
 |---|---|
 | `--faces N` | at most N triangles; the look is baked onto the new mesh |
+| `--quads N` | rebuild from about N quads (100 to 20000) that follow the shape, for editing, subdividing, animating; not with `--faces`. Write `-o x.obj` to keep them as quads, GLB holds pairs of triangles. A surface that is not closed is remeshed first. Needs `cargo xtask tools` once in the repository folder. `files[].quads` says how it went: `quads`, `irregular` (0.12 is good, 0.3 uneven), `skewed`, `open_edges` |
 | `--normal-map`, `--ao` | bake surface detail, ambient occlusion |
 | `--remove-hidden` | drop triangles never visible from outside. Opens the surface: not for printing, and not for a figure that will move |
 | `--lods N` | N more files `_lod1`, `_lod2`..., each half the triangles and half the texture size |

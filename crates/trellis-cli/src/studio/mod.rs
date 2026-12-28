@@ -3,6 +3,8 @@
 //! line runs, on a thread of its own.
 
 mod lang;
+mod photo;
+mod system;
 #[cfg(test)]
 mod tests;
 mod viewer;
@@ -26,6 +28,7 @@ use trellis_mesh::rig::{write::posed, Puppet};
 
 use crate::{errors, pack, rig, run, setup};
 use lang::{fill, mb, num, t};
+use photo::Photo;
 use viewer::{Camera, Gpu, Mode, Scene, Viewer};
 use widgets::*;
 
@@ -34,6 +37,8 @@ const PANEL: f32 = 348.0;
 const GAP: f32 = 14.0;
 const PHOTOS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const MODELS: [&str; 3] = ["glb", "obj", "stl"];
+/// Descriptions a model is made from: `sculpt` and `paint` plans, Sculta scripts, raw data of a photo.
+const PLANS: [&str; 3] = ["json", "sculta", "trlvox"];
 /// Triangles of the copy that gets the skeleton. Hidden ones stay in it, so a little more than for a game.
 const MOVING_FACES: usize = 30_000;
 
@@ -193,27 +198,6 @@ struct Toast {
     until: Option<Instant>,
 }
 
-struct Photo {
-    path: PathBuf,
-    picture: egui::TextureHandle,
-    fast: bool,
-    /// The models for High and Fast on this machine: `None` when they are missing, or whether they are the
-    /// turbo ones.
-    ready: [Option<bool>; 2],
-    /// What to do with the model right away.
-    skeleton: bool,
-    film: bool,
-    /// Why there can be no film.
-    no_film: Option<String>,
-}
-
-/// Fast takes the turbo models when they are there. High never does: they lose the finest detail.
-fn ready() -> [Option<bool>; 2] {
-    use trellis_core::pipeline::PipelineType::{Cascade1024, P512};
-    let has = |p, turbo| setup::missing(p, turbo).is_empty().then_some(turbo);
-    [has(Cascade1024, false), has(P512, true).or(has(P512, false))]
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Repair,
@@ -223,6 +207,8 @@ enum Tab {
 
 /// The repair form.
 struct Form {
+    /// `faces` counts quads instead of triangles.
+    quads: bool,
     faces: String,
     lods: usize,
     clean: bool,
@@ -236,12 +222,16 @@ struct Form {
     normal_map: bool,
     occlusion: bool,
     texture_size: u32,
+    /// Edges sharper than this many degrees are shaded hard; 180 for none.
+    smooth_angle: u32,
+    keep_parts: String,
     format: &'static str,
 }
 
 impl Default for Form {
     fn default() -> Self {
         Self {
+            quads: false,
             faces: String::new(),
             lods: 0,
             clean: true,
@@ -255,6 +245,8 @@ impl Default for Form {
             normal_map: false,
             occlusion: false,
             texture_size: 0,
+            smooth_angle: 180,
+            keep_parts: String::new(),
             format: "glb",
         }
     }
@@ -264,14 +256,21 @@ impl Form {
     fn options(&self) -> Result<EditOptions> {
         let faces = match self.faces.replace([',', '.', ' '], "") {
             s if s.is_empty() => None,
-            s => Some(s.parse().ok().context(t("Triangles must be a whole number"))?),
+            s => Some(s.parse().ok().context(t("The number of polygons must be a whole number"))?),
+        };
+        let keep_parts = match self.keep_parts.trim() {
+            "" => None,
+            s => Some(s.parse().ok().context(t("The number of parts must be a whole number"))?),
         };
         let size = match self.size.trim().replace(',', ".") {
             s if s.is_empty() => None,
             s => Some(s.parse().ok().context(t("The longest side must be a number"))?),
         };
         let options = EditOptions {
-            faces,
+            faces: faces.filter(|_| !self.quads),
+            quads: self.quads.then_some(faces.unwrap_or(DEFAULT_QUADS)),
+            keep_parts,
+            smooth_angle: self.smooth_angle as f32,
             size,
             lods: self.lods,
             clean: self.clean,
@@ -291,6 +290,48 @@ impl Form {
     }
 }
 
+const DEFAULT_QUADS: usize = 5000;
+
+/// Choices for the steps after a model stands.
+struct Choices {
+    legs: Option<trellis_mesh::rig::Kind>,
+    motion: bool,
+    pack_faces: usize,
+    pack_lods: usize,
+    hulls: usize,
+    pack_picture: bool,
+    film: FilmForm,
+}
+
+#[derive(Clone, Copy)]
+struct FilmForm {
+    seconds: f32,
+    /// Degrees the model turns.
+    turn: i32,
+    gif: bool,
+    size: [u32; 2],
+}
+
+impl Default for FilmForm {
+    fn default() -> Self {
+        Self { seconds: 6.0, turn: 360, gif: false, size: [1080, 1350] }
+    }
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            legs: None,
+            motion: true,
+            pack_faces: pack::DEFAULT_FACES,
+            pack_lods: pack::DEFAULT_LODS,
+            hulls: pack::DEFAULT_HULLS,
+            pack_picture: true,
+            film: FilmForm::default(),
+        }
+    }
+}
+
 pub struct Studio {
     ctx: egui::Context,
     viewer: Viewer,
@@ -304,6 +345,9 @@ pub struct Studio {
     versions: Vec<Version>,
     current: usize,
     photo: Option<Photo>,
+    /// The page about models and tools.
+    system: Option<system::System>,
+    choices: Choices,
     tab: Tab,
     form: Form,
     job: Option<Job>,
@@ -355,6 +399,8 @@ impl Studio {
             versions: Vec::new(),
             current: 0,
             photo: None,
+            system: None,
+            choices: Choices::default(),
             tab: Tab::Repair,
             form: Form::default(),
             job: None,
@@ -486,88 +532,37 @@ impl Studio {
             // The file stays where it is; edits go to a folder of their own.
             return self.start(title, "", None, move || version(&gpu, Origin::Original, model, Vec::new(), None));
         }
-        let Some(photo) = files.into_iter().find(|f| ends(f, &PHOTOS)) else {
-            return self.fail(t("File type not supported").into(), "Use PNG, JPG, WebP, GLB, OBJ or STL");
-        };
-        self.open_photo(photo);
+        if let Some(plan) = files.iter().find(|f| ends(f, &PLANS)).cloned() {
+            return self.open_plan(plan);
+        }
+        let photos: Vec<PathBuf> = files.into_iter().filter(|f| ends(f, &PHOTOS)).collect();
+        if photos.is_empty() {
+            return self.fail(t("File type not supported").into(), "Use a picture, a GLB, OBJ or STL, or a JSON, Sculta or trlvox file");
+        }
+        self.open_photos(photos);
     }
 
-    fn open_photo(&mut self, path: PathBuf) {
-        let read = image::open(&path).map(|i| i.thumbnail(640, 640).into_rgba8());
-        match read {
-            Ok(i) => {
-                let size = [i.width() as usize, i.height() as usize];
-                let picture = egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw());
-                let no_film = missing_tool(&["jolteon", "ffmpeg"]);
-                self.photo = Some(Photo {
-                    path,
-                    picture: self.ctx.load_texture("photo", picture, Default::default()),
-                    fast: false,
-                    ready: ready(),
-                    skeleton: true,
-                    film: no_film.is_none(),
-                    no_film,
-                });
-                self.watching = false;
-                self.toast = None;
-            }
-            Err(e) => self.fail(t("The photo cannot be opened").into(), e),
-        }
+    /// Builds a model from its description.
+    fn open_plan(&mut self, plan: PathBuf) {
+        let output = match self.new_dir() {
+            Ok(d) => d.join(stem(&plan)).with_extension("glb"),
+            Err(e) => return self.fail(fill("Opening {0}", &[&name(&plan)]), e),
+        };
+        let gpu = self.viewer.gpu.clone();
+        self.start(fill("Building {0}", &[&name(&plan)]), "", None, move || {
+            let since = Instant::now();
+            build(&plan, &output)?;
+            version(&gpu, Origin::Original, output.clone(), vec![output], Some(since.elapsed()))
+        });
     }
 
     fn choose_file(&mut self) {
-        self.choose(&[&PHOTOS[..], &MODELS[..]].concat());
+        self.choose(&[&PHOTOS[..], &MODELS[..], &PLANS[..]].concat());
     }
 
     fn choose(&mut self, kinds: &[&str]) {
         if let Some(files) = rfd::FileDialog::new().add_filter(t("Photo or 3D model"), kinds).pick_files() {
             self.take(files);
-        }
-    }
-
-    fn generate(&mut self) {
-        let Some(photo) = &self.photo else { return };
-        let dir = match self.new_dir() {
-            Ok(d) => d,
-            Err(e) => return self.fail(fill("{0} failed", &[t("Making the 3D model")]), e),
-        };
-        // Kept rich on purpose: the repair tools make the light version from it.
-        let (pipeline, faces, texture) = if photo.fast { ("512", "200000", "2048") } else { ("1024_cascade", "500000", "4096") };
-        let main = dir.join(photo.path.file_stem().unwrap_or_default()).with_extension("glb");
-        let mut args: Vec<OsString> = vec!["generate".into(), photo.path.clone().into(), "-o".into(), main.clone().into()];
-        args.extend(["--pipeline", pipeline, "--faces", faces, "--texture-size", texture, "--no-preview"].map(OsString::from));
-        if photo.ready[usize::from(photo.fast)] == Some(true) {
-            args.push("--turbo".into());
-        }
-        let mut plan = VecDeque::new();
-        if photo.skeleton {
-            // Without its hidden side a figure shows holes as soon as it moves.
-            args.push("--keep-hidden".into());
-            plan.extend([Step::Lighten, Step::Skeleton]);
-        }
-        if photo.film {
-            plan.push_back(Step::Film);
-        }
-        let gpu = self.viewer.gpu.clone();
-        self.start_child("Making the 3D model", &dir, args, move || version(&gpu, Origin::Original, main.clone(), vec![main], None));
-        if self.job.is_some() {
-            (self.steps, self.plan, self.missed) = (plan.len() + 1, plan, None);
-        }
-    }
-
-    /// Gets the models for the chosen quality.
-    fn download(&mut self) {
-        let Some(photo) = &self.photo else { return };
-        let pipeline = if photo.fast { "512" } else { "1024_cascade" };
-        match self.new_dir() {
-            Ok(dir) => {
-                let mut args = ["setup", "--pipeline", pipeline].map(OsString::from).to_vec();
-                if photo.fast {
-                    args.push("--turbo".into());
-                }
-                self.start_child("Downloading the models", &dir, args, || Ok(Done::Files(t("Now the photo can become a 3D model").into())));
-            }
-            Err(e) => self.fail(fill("{0} failed", &[t("Downloading the models")]), e),
         }
     }
 
@@ -603,9 +598,10 @@ impl Studio {
         };
         let (input, gpu) = (self.versions[self.current].main.clone(), self.viewer.gpu.clone());
         let output = dir.join(name(&input)).with_extension("glb");
+        let (kind, motion) = (self.choices.legs, self.choices.motion);
         self.start(t("Finding the skeleton").into(), "", None, move || {
             let since = Instant::now();
-            rig::rig(&rig::RigJob { input, output: Some(output.clone()), kind: None, motion: true, preview: false })?;
+            rig::rig(&rig::RigJob { input, output: Some(output.clone()), kind, motion, preview: false })?;
             version(&gpu, Origin::Rigged, output.clone(), vec![output], Some(since.elapsed()))
         });
     }
@@ -617,10 +613,10 @@ impl Studio {
             Ok(d) => d.join(format!("{}.pack", stem(&input))),
             Err(e) => return self.fail(fill("{0} failed", &[t("Packing for a game")]), e),
         };
+        let c = &self.choices;
+        let options = EditOptions { faces: Some(c.pack_faces), lods: c.pack_lods, ..Default::default() };
+        let job = pack::PackJob { input, output_dir: Some(out.clone()), hulls: c.hulls, render: c.pack_picture, preview: false, options };
         self.start(t("Packing for a game").into(), "", None, move || {
-            let options = EditOptions { faces: Some(pack::DEFAULT_FACES), lods: pack::DEFAULT_LODS, ..Default::default() };
-            let job =
-                pack::PackJob { input, output_dir: Some(out.clone()), hulls: pack::DEFAULT_HULLS, render: true, preview: false, options };
             pack::check(&job)?;
             let done = pack::pack(&job)?;
             show_in_finder(&out);
@@ -634,7 +630,9 @@ impl Studio {
     }
 
     fn make_film(&mut self) {
-        self.render("Making the film", "mp4", |v, output, s| film_job(&v.main, output, v.clips.get(s.clip)));
+        let form = self.choices.film;
+        let format = if form.gif { "gif" } else { "mp4" };
+        self.render("Making the film", format, move |v, output, s| film_job(&v.main, output, v.clips.get(s.clip), form));
     }
 
     /// One picture of the model as it stands on the screen now.
@@ -681,7 +679,7 @@ impl Studio {
 
     fn show_version(&mut self, k: usize) {
         if k == self.current {
-            (self.photo, self.watching) = (None, false);
+            (self.photo, self.system, self.watching) = (None, None, false);
             return;
         }
         if self.job.is_some() {
@@ -739,7 +737,10 @@ impl Studio {
             }
             Ok(Done::Files(text)) => {
                 if let Some(p) = &mut self.photo {
-                    p.ready = ready();
+                    p.ready = photo::Ready::look();
+                }
+                if self.system.is_some() {
+                    self.system = Some(system::System::look());
                 }
                 self.good(fill("{0}: done", &[&title]), text);
             }
@@ -770,7 +771,7 @@ impl Studio {
 
     fn display(&mut self, scene: Scene) {
         self.scene = Some(scene);
-        (self.photo, self.watching) = (None, false);
+        (self.photo, self.system, self.watching) = (None, None, false);
         (self.clip, self.time, self.playing) = (0, 0.0, true);
     }
 
@@ -780,7 +781,7 @@ impl Studio {
         let ctx = ui.ctx().clone();
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         let welcome = self.scene.is_none();
-        let open = !welcome || self.photo.is_some();
+        let open = !welcome || self.photo.is_some() || self.system.is_some();
         self.goal.shift = if open { -(PANEL + GAP) / full.width() } else { 0.42 };
         let bar = !welcome && !self.versions[self.current].clips.is_empty();
         self.goal.rise = if bar { 0.1 } else { 0.0 };
@@ -938,7 +939,7 @@ impl Studio {
             let size = (full.width() * 0.041).clamp(36.0, 54.0);
             ui.add(egui::Label::new(text(t("Drop a photo or a 3D model here."), size, 640.0).line_height(Some(size * 1.08))).wrap());
             ui.add_space(8.0);
-            let about = "A photo becomes a 3D model, gets a skeleton, walks and is filmed, all in one go. Everything runs on this Mac.";
+            let about = "A photo becomes a 3D model, gets a skeleton, walks and is filmed, all in one go. A front and a side picture work even without an AI model. Everything runs on this Mac.";
             ui.add(egui::Label::new(text(t(about), 16.0, 400.0).color(MUTED).line_height(Some(24.0))).wrap());
             ui.add_space(18.0);
             let off = self.job.is_some().then(|| t("Wait for the running job"));
@@ -984,24 +985,31 @@ impl Studio {
 
     fn language(&mut self, ui: &mut Ui, full: Rect) {
         let label = if lang::indonesian() { "English" } else { "Bahasa Indonesia" };
-        let rect = Rect::from_min_size(pos2(GAP + 4.0, full.bottom() - 44.0), vec2(160.0, 30.0));
+        let rect = Rect::from_min_size(pos2(GAP + 4.0, full.bottom() - 58.0), vec2(160.0, 44.0));
+        let (mut toggle, mut system) = (false, false);
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-            let r = ui.add(egui::Label::new(text(label, 12.5, 500.0).color(MUTED)).sense(Sense::click()));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                lang::toggle();
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (label, pressed) in [(t("Models and tools"), &mut system), (label, &mut toggle)] {
+                let r = ui.add(egui::Label::new(text(label, 12.5, 500.0).color(MUTED)).sense(Sense::click()));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                *pressed = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             }
         });
+        if toggle {
+            lang::toggle();
+        } else if system {
+            self.show_system();
+        }
     }
 
     /// Every version with a picture of its own, down the left side.
     fn version_list(&mut self, ui: &mut Ui, full: Rect) {
-        let rect = Rect::from_min_max(pos2(GAP + 4.0, 98.0), pos2(GAP + 4.0 + 104.0, full.bottom() - 60.0));
+        let rect = Rect::from_min_max(pos2(GAP + 4.0, 98.0), pos2(GAP + 4.0 + 104.0, full.bottom() - 72.0));
         let mut chosen = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             egui::ScrollArea::vertical().id_salt("versions").show(ui, |ui| {
                 for (k, v) in self.versions.iter().enumerate() {
-                    let on = k == self.current && self.photo.is_none() && !self.watching;
+                    let on = k == self.current && self.photo.is_none() && self.system.is_none() && !self.watching;
                     let (card, r) = ui.allocate_exact_size(vec2(100.0, 124.0), Sense::click());
                     let label = v.origin.label();
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &label));
@@ -1016,7 +1024,7 @@ impl Studio {
                     }
                     let (ink, soft) = if on { (WHITE, Color32::from_rgb(0xc4, 0xc6, 0xbf)) } else { (INK, MUTED) };
                     put(ui, card.left_bottom() + vec2(10.0, -23.0), Align2::LEFT_BOTTOM, &label, 12.0, 590.0, ink);
-                    let faces = num(v.info.mesh.faces);
+                    let faces = if v.info.quads { fill("{0} quads", &[&num(v.info.mesh.faces / 2)]) } else { num(v.info.mesh.faces) };
                     put(ui, card.left_bottom() + vec2(10.0, -8.0), Align2::LEFT_BOTTOM, &faces, 11.5, 400.0, soft);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         chosen = Some(k);
@@ -1062,7 +1070,7 @@ impl Studio {
     }
 
     fn panel(&mut self, ui: &mut Ui, full: Rect) {
-        let open = self.scene.is_some() || self.photo.is_some();
+        let open = self.scene.is_some() || self.photo.is_some() || self.system.is_some();
         let slide = ui.ctx().animate_bool_with_time_and_easing(ui.scope_id().with("panel"), open, 0.32, egui::emath::easing::cubic_out);
         if slide == 0.0 {
             return;
@@ -1076,42 +1084,14 @@ impl Studio {
         let inner = rect.shrink2(vec2(20.0, 20.0));
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(rect);
-            if self.photo.is_some() {
+            if self.system.is_some() {
+                self.system_panel(ui, inner);
+            } else if self.photo.is_some() {
                 self.photo_panel(ui, inner);
             } else if self.scene.is_some() {
                 self.model_panel(ui, inner);
             }
         });
-    }
-
-    fn photo_panel(&mut self, ui: &mut Ui, inner: Rect) {
-        let busy = self.job.is_some();
-        let Some(photo) = &mut self.photo else { return };
-        ui.label(text(t("Make from a photo"), 20.0, 640.0));
-        ui.add_space(6.0);
-        let (frame, _) = ui.allocate_exact_size(vec2(inner.width(), (inner.height() - 424.0).clamp(90.0, 230.0)), Sense::hover());
-        ui.painter().rect_filled(frame, 18.0, WHITE);
-        let size = photo.picture.resolution_vec2();
-        let fit = size * (frame.width() / size.x).min(frame.height() / size.y);
-        let at = Rect::from_center_size(frame.center(), fit);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().add(egui::epaint::RectShape::filled(at, 18.0, Color32::WHITE).with_texture(photo.picture.id(), uv));
-        heading(ui, t("Quality"));
-        segments(ui, "quality", TRACK, Some(inner.width()), &[(false, t("High")), (true, t("Fast"))], &mut photo.fast);
-        let about = if photo.fast { "About one to two minutes, less detail" } else { "Sharpest detail, takes minutes" };
-        ui.label(note(t(about)));
-        heading(ui, t("And then"));
-        switch_row(ui, t("Skeleton and walk"), t("For a figure that stands on two or four legs"), &mut photo.skeleton);
-        match &photo.no_film {
-            None => switch_row(ui, t("Film"), t("Six seconds, plays here when it is done"), &mut photo.film),
-            Some(why) => row(ui, t("Film"), why, |_| ()),
-        }
-        let ready = photo.ready[usize::from(photo.fast)];
-        let off = busy.then_some("Wait for the running job");
-        let second = if self.scene.is_some() { t("Back to the model") } else { t("Cancel") };
-        let (label, act): (_, fn(&mut Self)) =
-            if ready.is_some() { (t("Make 3D model"), Self::generate) } else { (t("Download the models, 15 GB"), Self::download) };
-        self.footer(ui, inner, label, off, act, second, |s| s.photo = None);
     }
 
     /// The main button at the foot of the panel and a quiet one below it.
@@ -1144,12 +1124,14 @@ impl Studio {
         let faces = ui.ctx().animate_value_with_time(ui.scope_id().with("faces"), m.faces as f32, 0.6);
         // The animation counts in f32; the number at rest is the exact one.
         let faces = if (faces - m.faces as f32).abs() < 0.5 { m.faces } else { faces.round() as usize };
+        let faces = if info.quads { faces / 2 } else { faces };
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(text(num(faces), 44.0, 620.0));
         let size = info.size.map(lang::decimal).join(" × ");
         let parts = if m.parts == 1 { t("one part").into() } else { fill("{0} parts", &[&num(m.parts)]) };
         let texture = if info.textures { fill("texture {0} px", &[&info.texture_size.to_string()]) } else { t("no texture").into() };
-        ui.label(text(fill("triangles, {0}, {1}", &[&parts, &texture]), 13.5, 400.0).color(MUTED));
+        let kind = if info.quads { fill("quads, {0}, {1}", &[&parts, &texture]) } else { fill("triangles, {0}, {1}", &[&parts, &texture]) };
+        ui.label(text(kind, 13.5, 400.0).color(MUTED));
         ui.label(text(format!("{size} m"), 13.5, 400.0).color(MUTED));
         ui.add_space(10.0);
         let tabs = [(Tab::Repair, t("Repair")), (Tab::Animate, t("Animate")), (Tab::Export, t("Export"))];
@@ -1218,17 +1200,32 @@ impl Studio {
         }
 
         heading(ui, t("Polygon count"));
-        row(ui, t("Triangles"), t("Empty keeps it as it is"), |ui| number(ui, &mut f.faces, &num(m.faces)));
+        let before = f.quads;
+        segments(ui, "quads", TRACK, Some(ui.available_width()), &[(false, t("Triangles")), (true, t("Quads"))], &mut f.quads);
+        if f.quads != before {
+            f.faces.clear();
+        }
+        let mut build = false;
+        if f.quads {
+            let about = "Four sided faces that follow the shape: easy to edit, subdivide and animate. Choose OBJ to keep them as quads in other programs.";
+            ui.add(egui::Label::new(note(t(about))).wrap());
+            if !system::quads_ready() {
+                build = advice(ui, t("Quads need a tool that is not here yet"), Some(t("Build it")));
+            }
+            row(ui, t("Quads"), t("About this many"), |ui| number(ui, &mut f.faces, &num(DEFAULT_QUADS)));
+        } else {
+            row(ui, t("Triangles"), t("Empty keeps it as it is"), |ui| number(ui, &mut f.faces, &num(m.faces)));
+        }
         let wide = (ui.available_width() - 18.0) / 4.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for n in [5_000, 20_000, 50_000, 200_000] {
+            for n in if f.quads { [1_500, 5_000, 10_000, 20_000] } else { [5_000, 20_000, 50_000, 200_000] } {
                 if button(ui, &num(n), Look::Line, vec2(wide, 30.0), None).clicked() {
                     f.faces = n.to_string();
                 }
             }
         });
-        row(ui, t("Levels of detail"), t("Each has half the triangles of the one before"), |ui| {
+        row(ui, t("Levels of detail"), t("Each has half the polygons of the one before"), |ui| {
             let options = [(0, t("No")), (1, "1"), (2, "2"), (3, "3"), (4, "4")];
             choice(ui, "lods", &options, &mut f.lods);
         });
@@ -1240,6 +1237,8 @@ impl Studio {
         row(ui, t("Rebuild as one closed skin"), t("For 3D printing, the old topology is lost"), |ui| {
             choice(ui, "remesh", &[(0, t("No")), (128, t("Coarse")), (256, t("Medium")), (512, t("Fine"))], &mut f.remesh);
         });
+
+        row(ui, t("Keep only the largest parts"), t("Empty keeps all"), |ui| number(ui, &mut f.keep_parts, &num(m.parts)));
 
         heading(ui, t("Shape"));
         let passes = if f.smooth == 0 { t("No").into() } else { fill("{0} passes", &[&f.smooth.to_string()]) };
@@ -1263,11 +1262,17 @@ impl Studio {
         heading(ui, t("Texture and output"));
         switch_row(ui, t("Normal map"), t("Fine detail stays visible on a light mesh"), &mut f.normal_map);
         switch_row(ui, t("Ambient occlusion"), t("Soft shade in folds and corners"), &mut f.occlusion);
+        row(ui, t("Hard edges"), t("Edges sharper than this look sharp"), |ui| {
+            choice(ui, "angle", &[(180, t("None")), (60, "60°"), (40, "40°"), (25, "25°")], &mut f.smooth_angle);
+        });
         row(ui, t("Texture size"), "", |ui| {
             let options = [(0, t("As the source")), (512, "512"), (1024, "1024"), (2048, "2048"), (4096, "4096")];
             choice(ui, "texture", &options, &mut f.texture_size);
         });
         row(ui, t("Format"), "", |ui| choice(ui, "format", &[("glb", "GLB"), ("obj", "OBJ"), ("stl", "STL")], &mut f.format));
+        if build {
+            self.build_tools();
+        }
         if set {
             self.good(t("Option set").into(), t("Press Apply to run it").into());
         }
@@ -1285,6 +1290,12 @@ impl Studio {
             ui.add_space(4.0);
             let needs = "The figure has to stand upright, with space between the legs and between arms and body.";
             advice(ui, t(needs), None);
+            row(ui, t("Legs"), t("Say it if the wrong number was found"), |ui| {
+                use trellis_mesh::rig::Kind::{Biped, Quadruped};
+                let options = [(None, t("Automatic")), (Some(Biped), t("Two")), (Some(Quadruped), t("Four"))];
+                choice(ui, "legs", &options, &mut self.choices.legs);
+            });
+            switch_row(ui, t("Add movements"), t("Off gives only the skeleton"), &mut self.choices.motion);
             return;
         }
         ui.label(text(fill("{0} movements", &[&clips.len().to_string()]), 20.0, 640.0));
@@ -1311,12 +1322,44 @@ impl Studio {
             finder = true;
         }
         heading(ui, t("For a game"));
-        let about = "One folder: 20,000 triangles with a normal map, two lighter levels, collision hulls and a picture.";
+        let about = "One folder: the model with a normal map, lighter versions for far away, collision shapes and a picture.";
         ui.add(egui::Label::new(note(t(about))).wrap());
+        let c = &mut self.choices;
+        row(ui, t("Triangles"), "", |ui| {
+            let counts = [5_000, 10_000, 20_000, 50_000, 100_000];
+            let names = counts.map(num);
+            let options: Vec<(usize, &str)> = counts.into_iter().zip(names.iter().map(String::as_str)).collect();
+            choice(ui, "pack faces", &options, &mut c.pack_faces);
+        });
+        row(ui, t("Levels of detail"), "", |ui| {
+            choice(ui, "pack lods", &[(0, t("No")), (1, "1"), (2, "2"), (3, "3"), (4, "4")], &mut c.pack_lods);
+        });
+        row(ui, t("Collision shapes"), t("At most this many"), |ui| {
+            choice(ui, "hulls", &[(0, t("No")), (1, "1"), (4, "4"), (8, "8"), (16, "16"), (32, "32")], &mut c.hulls);
+        });
+        switch_row(ui, t("Picture"), "", &mut c.pack_picture);
         let pack = button(ui, t("Make the folder"), Look::Dark, vec2(0.0, 40.0), busy).clicked();
         heading(ui, t("Film and picture"));
-        let about = "Drawn in a studio: six seconds while the model turns once, or one picture as you see it now. Both show up here.";
+        let about = "Drawn in a studio: a film of the moving model, or one picture as you see it now. Both show up here.";
         ui.add(egui::Label::new(note(t(about))).wrap());
+        let f = &mut self.choices.film;
+        row(ui, t("Length"), "", |ui| {
+            let seconds = [3, 6, 10, 15];
+            let names = seconds.map(|s| fill("{0} s", &[&s.to_string()]));
+            let mut now = f.seconds as i32;
+            let options: Vec<(i32, &str)> = seconds.into_iter().zip(names.iter().map(String::as_str)).collect();
+            choice(ui, "film length", &options, &mut now);
+            f.seconds = now as f32;
+        });
+        row(ui, t("Turns"), "", |ui| {
+            choice(ui, "film turn", &[(0, t("No")), (180, t("Half")), (360, t("Once")), (720, t("Twice"))], &mut f.turn);
+        });
+        row(ui, t("Picture shape"), "", |ui| {
+            let options =
+                [([1080, 1350], t("Upright")), ([1080, 1080], t("Square")), ([1920, 1080], t("Wide")), ([1080, 1920], t("Phone"))];
+            choice(ui, "film size", &options, &mut f.size);
+        });
+        row(ui, t("Format"), "", |ui| choice(ui, "film format", &[(false, "MP4"), (true, "GIF")], &mut f.gif));
         let (mut film, mut picture, mut watch) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
             let missing = missing_tool(&["jolteon", "ffmpeg"]);
@@ -1385,7 +1428,7 @@ impl Studio {
         if let Some(until) = self.toast.as_ref().and_then(|t| t.until) {
             ui.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()) + Duration::from_millis(20));
         }
-        let panel = if self.scene.is_some() || self.photo.is_some() { PANEL + GAP } else { 0.0 };
+        let panel = if self.scene.is_some() || self.photo.is_some() || self.system.is_some() { PANEL + GAP } else { 0.0 };
         let playing = self.watching || (self.scene.is_some() && !self.versions[self.current].clips.is_empty());
         let bottom = full.bottom() - if playing { 92.0 } else { 24.0 } + 24.0 * (1.0 - slide);
         let can_stop = self.job.as_ref().is_some_and(|j| j.child.is_some() || j.film.is_some());
@@ -1470,6 +1513,13 @@ impl Studio {
         if space {
             self.playing = !self.playing;
         }
+        if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            match (self.system.is_some(), self.watching) {
+                (true, _) => self.system = None,
+                (_, true) if self.job.is_none() => self.watching = false,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1489,14 +1539,14 @@ impl eframe::App for Studio {
         } else {
             self.stage(ui, full);
         }
-        if self.scene.is_none() && self.photo.is_none() {
+        if self.scene.is_none() && self.photo.is_none() && self.system.is_none() {
             self.welcome_page(ui, full);
         }
         self.top_bar(ui, full);
         self.language(ui, full);
         if self.scene.is_some() {
             self.version_list(ui, full);
-            if self.photo.is_none() && !self.watching {
+            if self.photo.is_none() && self.system.is_none() && !self.watching {
                 self.play_bar(ui, full);
             }
         }
@@ -1506,14 +1556,44 @@ impl eframe::App for Studio {
     }
 }
 
-/// Six seconds, or the nearest number of whole loops, so the film can repeat without a jump.
-fn film_job(input: &Path, output: &Path, clip: Option<&(String, f32)>) -> Result<rig::FilmJob> {
-    let mut job = serde_json::json!({ "input": input, "output": output });
+/// As long as wanted, or the nearest number of whole loops, so the film can repeat without a jump.
+fn film_job(input: &Path, output: &Path, clip: Option<&(String, f32)>, form: FilmForm) -> Result<rig::FilmJob> {
+    let [width, height] = form.size;
+    let mut job = serde_json::json!({ "input": input, "output": output, "seconds": form.seconds, "sweep": form.turn,
+        "width": width, "height": height });
     if let Some((clip, length)) = clip {
         job["clip"] = clip.as_str().into();
-        job["seconds"] = (length * (6.0 / length).round().max(1.0)).into();
+        job["seconds"] = (length * (form.seconds / length).round().max(1.0)).into();
     }
     Ok(serde_json::from_value(job)?)
+}
+
+/// Makes `output` from a description: what `sculpt`, `paint`, Sculta and `export` do.
+fn build(plan: &Path, output: &Path) -> Result<()> {
+    match plan.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "sculta" => {
+            let said = pack::tool(
+                "sculta",
+                &["eval".as_ref(), "--strict".as_ref(), "--scene".as_ref(), "--out".as_ref(), output.as_os_str(), plan.as_os_str()],
+            )?;
+            ensure!(output.is_file(), "{}", said.lines().last().unwrap_or("Sculta wrote no model"));
+        }
+        "trlvox" => {
+            let export = run::ExportParams { faces: 500_000, preview: false, ..Default::default() };
+            run::export(&run::ExportJob { raw: plan.into(), output: Some(output.into()), export })?;
+        }
+        _ => {
+            let json = read_json(plan).context(t("The JSON file cannot be read"))?;
+            if json["parts"].is_array() {
+                run::sculpt(plan, Some(output.into()), false)?;
+            } else if json["models"].is_array() && json["views"].is_array() {
+                run::paint(plan, Some(output.into()), false)?;
+            } else {
+                bail!("{}", t("This JSON describes neither a sculpture nor a painting"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn missing_tool(names: &[&str]) -> Option<String> {

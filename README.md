@@ -71,6 +71,7 @@ trellis generate photo.png -o chair.glb
 | A model from drawings, no AI model needed | `trellis carve front.png --right side.png --back back.png` |
 | Find out what is wrong with a model | `trellis inspect chair.glb` |
 | Fewer polygons, repairs | `trellis edit chair.glb --faces 20000 --normal-map` |
+| Quads that follow the shape | `trellis edit chair.glb --quads 5000 --normal-map -o chair.obj` |
 | A file for a 3D printer, 10 cm | `trellis edit chair.glb --remesh 256 --size 0.1 --ground -o chair.stl` |
 | A folder for Unity, Unreal, Godot or Roblox | `trellis pack chair.glb` |
 | Make a figure walk | `trellis rig figure.glb` |
@@ -150,6 +151,22 @@ trellis edit chair.glb --mirror x --smooth 5 -o chair.obj
 `UCX_` collision hulls, a beauty render and `asset.json`. The hulls need Hullyeah and the render needs
 Jolteon (below); without them the rest is still made. `trellis edit --help` lists every option. These commands need neither the GPU nor the models.
 
+### Quads
+
+```sh
+cargo xtask tools                                                    # once: builds the tool that lays them out
+trellis edit lion.glb --quads 5000 --normal-map -o lion.obj
+```
+
+![A lion as 4,958 quads: the texture, and the edges that follow its shape](docs/img/quads.jpg)
+
+`--quads N` rebuilds the surface from about N four sided faces that follow the shape, which is what you want for editing,
+subdividing and animating. OBJ keeps them as quads; GLB only knows triangles, so there each quad is a pair.
+[Hullyeah](https://github.com/wrong-nebula/hullyeah) lays them out with several settings at once, the best layout wins, and
+trellis closes gaps, straightens them on the original surface and bakes the texture. It takes 1 to 6 seconds. Animals and people
+come out well (12 to 14% irregular points on the lion and the ranger); models of many thin parts, such as a toy bus, come
+out uneven and may keep a few triangles.
+
 ## Studio
 
 ```sh
@@ -160,19 +177,22 @@ trellis ui chair.glb    # with a model or a photo
 ![Trellis Studio, a Mac window with a walking figure](docs/img/studio.webp)
 
 A native Mac window, all Rust: egui for the controls, wgpu for the model. No browser, no server, no
-JavaScript. Choose a photo and press **Make 3D model**: the model, a lighter copy, its skeleton and walk, and a
+JavaScript. It does everything the commands do. Choose a photo and press **Make 3D model**: the model, a lighter copy, its skeleton and walk, and a
 film follow one after the other, and the film plays in the window. Switch off what you do not need. If a skeleton
 cannot be found (a chair has none), the film still shows the model turning. The first time, the window
 downloads the models too. Or open a GLB, OBJ or STL to work on it.
 
-- **Repair:** shows what is wrong with the mesh and offers the fix. Every version stays, with its picture.
+- **New:** one photo with the models (High, Turbo or Fast), or front, side and back pictures without any. Drop several
+  pictures at once and they sort themselves by name. It also opens `sculpt` and `paint` files, Sculta scripts and raw data.
+- **Repair:** shows what is wrong with the mesh and offers the fix. Triangles or quads. Every version stays, with its picture.
 - **Animate:** finds the skeleton, plays the walk, lets you drag through time and see the bones.
 - **Export:** the files, a folder for a game, a film as MP4, or a picture from where you look. Film and picture need
   Jolteon, the film also ffmpeg.
+- **Models and tools:** what is installed, downloads for what is not, and the line that connects Claude or Codex.
 
-| Drop a file | See the bones | Count the polygons |
+| Drop a file | Pictures to a model, no AI | See the bones |
 |---|---|---|
-| ![First page: drop a photo or a 3D model](docs/img/studio-welcome.jpg) | ![The skeleton drawn over the figure](docs/img/studio-skeleton.jpg) | ![The same figure with 4,994 triangles, edges shown](docs/img/studio-polygons.jpg) |
+| ![First page: drop a photo or a 3D model](docs/img/studio-welcome.jpg) | ![Front, right side and back pictures in their places](docs/img/studio-outlines.jpg) | ![The skeleton drawn over the figure](docs/img/studio-skeleton.jpg) |
 
 English and Bahasa Indonesia.
 
@@ -276,7 +296,6 @@ scripts that compare every network with the PyTorch original. `AGENTS.md` is the
 
 Not done yet: `--pipeline pixal3d` ([Pixal3D](https://github.com/TencentARC/Pixal3D), follows the photo's
 camera) is ported but has not had its parity and end to end checks, so treat it as experimental.
-There is no quad retopology.
 
 ## Contributing
 

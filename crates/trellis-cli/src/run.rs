@@ -292,14 +292,17 @@ pub fn edit(p: &EditJob) -> Result<Value> {
     let model = load_model(&p.input)?;
     let (faces, vertices) = (model.mesh.faces.len(), model.mesh.vertices.len());
     let dropped = model.dropped.clone();
-    let out = trellis_mesh::edit::edit(model, &p.options)?;
+    let out = trellis_mesh::edit::edit_with(model, &p.options, &crate::quads::lay_out)?;
     let mut files = Vec::new();
     for (level, asset) in out.assets.iter().enumerate() {
         let path = trellis_mesh::edit::lod_path(&output, level);
         let bytes = asset.save(&path)?;
-        files.push(
-            json!({ "path": absolute(&path), "faces": asset.mesh.faces.len(), "vertices": asset.mesh.vertices.len(), "bytes": bytes }),
-        );
+        let mut file =
+            json!({ "path": absolute(&path), "faces": asset.mesh.faces.len(), "vertices": asset.mesh.vertices.len(), "bytes": bytes });
+        if let Some(q) = out.quads.get(level) {
+            file["quads"] = serde_json::to_value(q)?;
+        }
+        files.push(file);
     }
     let preview = if p.preview {
         let png = preview_path(&output);

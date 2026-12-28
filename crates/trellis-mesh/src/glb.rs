@@ -131,6 +131,8 @@ pub struct GlbMesh<'a> {
     pub factors: Option<([f32; 4], f32, f32)>,
     pub alpha_blend: bool,
     pub double_sided: bool,
+    /// Every two triangles in a row are a quad; noted in the file, because glTF only knows triangles.
+    pub quads: bool,
 }
 
 struct Bin {
@@ -234,6 +236,9 @@ pub fn write_glb(mesh: &GlbMesh, path: &Path) -> anyhow::Result<()> {
         "bufferViews": bin.views,
         "buffers": [{"byteLength": bin.data.len()}],
     });
+    if mesh.quads {
+        doc["meshes"][0]["extras"] = json!({ "quads": true });
+    }
     if !images.is_empty() {
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);

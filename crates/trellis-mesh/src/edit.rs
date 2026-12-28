@@ -14,6 +14,7 @@ use crate::bvh::Bvh;
 use crate::clean::{self, Report};
 use crate::mesh::{cross, dot, norm, scale, sub, Mesh, UvMesh};
 use crate::model::Model;
+use crate::quads::{Quads, Quality};
 use crate::transfer::{self, BakeOptions, Maps, Source};
 use crate::{hidden, holes, remesh, simplify, timed, uv};
 
@@ -38,6 +39,8 @@ pub struct EditOptions {
     pub mirror: Option<String>,
     /// Target triangle count.
     pub faces: Option<usize>,
+    /// Rebuild the surface from about this many quads instead (`edit_with`).
+    pub quads: Option<usize>,
     /// Each level of detail has half the faces of the one before; this many extra files.
     pub lods: usize,
     /// Edges sharper than this many degrees are shaded hard. 180 shades everything smooth.
@@ -66,6 +69,7 @@ impl Default for EditOptions {
             smooth: 0,
             mirror: None,
             faces: None,
+            quads: None,
             lods: 0,
             smooth_angle: 180.0,
             normal_map: false,
@@ -95,6 +99,8 @@ impl EditOptions {
             ensure!(h.is_finite() && h > 0.0, "fill_holes must be above 0");
         }
         ensure!(self.faces != Some(0) && self.keep_parts != Some(0), "faces and keep_parts must be above 0");
+        ensure!(self.quads.is_none_or(|q| (100..=20_000).contains(&q)), "quads must be between 100 and 20000");
+        ensure!(self.quads.is_none() || self.faces.is_none(), "give faces or quads, not both");
         ensure!(self.lods <= 8, "at most 8 levels of detail");
         ensure!((0.0..=180.0).contains(&self.smooth_angle), "smooth angle must be between 0 and 180");
         ensure!((0.0..1.0).contains(&self.min_part), "min_part must be between 0 and 1");
@@ -122,7 +128,12 @@ pub struct Edited {
     pub assets: Vec<Asset>,
     pub steps: Vec<Step>,
     pub after: Report,
+    /// Of each asset, when quads were asked for.
+    pub quads: Vec<Quality>,
 }
+
+/// Lays out about so many quads over a closed mesh. Needs a tool this crate does not have.
+pub type Retopo<'a> = &'a dyn Fn(&Mesh, usize) -> Result<Quads>;
 
 /// Maps the model into the unit cube around the origin, where all thresholds are defined.
 struct Fit {
@@ -144,8 +155,13 @@ impl Fit {
     }
 }
 
+/// [`edit_with`] everything but quads.
+pub fn edit(source: Model, opts: &EditOptions) -> Result<Edited> {
+    edit_with(source, opts, &|_, _| anyhow::bail!("quads need a tool to lay them out"))
+}
+
 /// Runs the steps in a fixed order that suits them, whatever order they were asked for.
-pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
+pub fn edit_with(mut source: Model, opts: &EditOptions, retopo: Retopo) -> Result<Edited> {
     opts.validate()?;
     let fit = Fit::of(&source.mesh);
     fit.apply(&mut source.mesh);
@@ -189,7 +205,9 @@ pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
         clean::fix_winding(&mut mesh, &source_bvh, LIFT);
         log("holes_filled", n, &mesh);
     }
-    if let Some(res) = opts.remesh {
+    // Quads need a closed surface to flow over.
+    let open = opts.quads.is_some() && opts.remesh.is_none() && !clean::report(&mesh).watertight;
+    if let Some(res) = opts.remesh.or(open.then_some(256)) {
         mesh = timed("remesh", || closed_remesh(&mesh, res));
         if opts.clean || opts.keep_parts.is_some() {
             // The grid leaves specks where it just misses a thin spot.
@@ -221,6 +239,25 @@ pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
     let bake = BakeOptions { size, color: has_uv_detail, normal: opts.normal_map, occlusion: opts.occlusion };
 
     let mut assets = Vec::new();
+    if let Some(n) = opts.quads {
+        let bvh = Bvh::new(&mesh);
+        let mut quality = Vec::new();
+        for level in 0..=opts.lods {
+            let mut quads = timed("lay out quads", || retopo(&mesh, (n >> level).max(100)))?;
+            timed("straighten quads", || {
+                quads.close();
+                quads.straighten(&mesh, &bvh, 12);
+            });
+            let flat = quads.triangles();
+            if level == 0 {
+                log("quads", quads.faces.len(), &flat);
+            }
+            let bake = BakeOptions { size: (size >> level).max(size.min(256)), ..bake };
+            assets.push(finish(&flat, &source, &src, &bake, opts, &fit));
+            quality.push(quads.quality());
+        }
+        return Ok(edited(assets, steps, quality));
+    }
     let mut target = opts.faces;
     for level in 0..=opts.lods {
         if let Some(t) = target {
@@ -249,16 +286,20 @@ pub fn edit(mut source: Model, opts: &EditOptions) -> Result<Edited> {
         let bake = BakeOptions { size: (size >> level).max(size.min(256)), ..bake };
         assets.push(finish(&mesh, &source, &src, &bake, opts, &fit));
     }
+    Ok(edited(assets, steps, Vec::new()))
+}
+
+fn edited(assets: Vec<Asset>, steps: Vec<Step>, quads: Vec<Quality>) -> Edited {
     let m = &assets[0].mesh;
     let after = clean::report(&Mesh::new(m.vertices.clone(), m.faces.clone()));
-    Ok(Edited { assets, steps, after })
+    Edited { assets, steps, after, quads }
 }
 
 /// UVs, normals, textures and final placement for one mesh.
 fn finish(mesh: &Mesh, source: &Model, src: &Source, bake: &BakeOptions, opts: &EditOptions, fit: &Fit) -> Asset {
     let needs_uv = bake.color || bake.normal || bake.occlusion;
     let mut m = if needs_uv {
-        let mut m = timed("uv unwrap", || uv::unwrap_for(mesh, bake.size));
+        let mut m = timed("uv unwrap", || uv::unwrap_with(mesh, bake.size, opts.quads.is_some()));
         hard_edges(&mut m, opts.smooth_angle);
         m
     } else {
@@ -293,6 +334,7 @@ fn finish(mesh: &Mesh, source: &Model, src: &Source, bake: &BakeOptions, opts: &
         factors: (mat.base_color, mat.metallic, mat.roughness),
         double_sided: source.materials.iter().any(|m| m.double_sided),
         alpha_blend: source.materials.iter().any(|m| m.alpha_mode == "BLEND"),
+        quads: opts.quads.is_some(),
     }
 }
 
@@ -430,6 +472,8 @@ pub struct Inspection {
     pub materials: usize,
     pub textures: bool,
     pub texture_size: u32,
+    /// The file holds quads (written by `edit --quads`); `mesh.faces` counts their triangles.
+    pub quads: bool,
     pub has_uvs: bool,
     /// Share of the texture covered by the UVs, and the part of it used more than once.
     pub uv_coverage: Option<f32>,
@@ -509,6 +553,7 @@ pub fn inspect(mut m: Model) -> Inspection {
         materials: m.materials.len(),
         textures: m.has_textures(),
         texture_size: m.texture_size(),
+        quads: m.quads,
         has_uvs: !m.uvs.is_empty(),
         uv_coverage,
         uv_overlap,

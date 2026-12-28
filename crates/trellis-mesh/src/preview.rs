@@ -77,7 +77,7 @@ fn render_view(
         scale(l, 1.0 / norm(l))
     };
     let positions = &scene.mesh.vertices;
-    for (tri, &mat) in scene.mesh.faces.iter().zip(&scene.face_material) {
+    for (at, (tri, &mat)) in scene.mesh.faces.iter().zip(&scene.face_material).enumerate() {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         let mat = &scene.materials[mat as usize];
         let (a, b, c) = (screen[i0], screen[i1], screen[i2]);
@@ -133,7 +133,12 @@ fn render_view(
                     _ if wireframe => {
                         // Distance to the nearest edge in pixels.
                         let side = |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
-                        let edge = (w0 / side(b, c)).min(w1 / side(c, a)).min(w2 / side(a, b)) * area.abs();
+                        let mut to = [w0 / side(b, c), w1 / side(c, a), w2 / side(a, b)];
+                        if scene.quads {
+                            // The line between the two halves of a quad is none of its edges.
+                            to[if at % 2 == 0 { 1 } else { 2 }] = f32::MAX;
+                        }
+                        let edge = to[0].min(to[1]).min(to[2]) * area.abs();
                         let line = (1.2 - edge).clamp(0.0, 1.0);
                         [0.82 - 0.62 * line; 3]
                     }

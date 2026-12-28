@@ -109,13 +109,14 @@ pub fn doctor() -> Value {
     })
 }
 
-/// Where a companion tool is installed: on the PATH (which apps started from the Dock hardly have) or in
+/// Where a companion tool is installed: in `.tools` of the repo (`cargo xtask tools`), on the PATH (which apps started from the Dock hardly have) or in
 /// the usual places.
 pub fn find_tool(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
+    let own = std::env::current_exe().and_then(|e| e.canonicalize()).unwrap_or_default();
+    let own: Vec<PathBuf> = own.ancestors().skip(1).take(4).map(|d| d.join(".tools/bin")).collect();
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    own.into_iter()
+        .chain(path)
         .chain(dirs::home_dir().map(|h| h.join(".local/bin")))
         .chain(dirs::home_dir().map(|h| h.join(".cargo/bin")))
         .map(|d| d.join(name))

@@ -20,6 +20,9 @@ struct Cli {
 enum Task {
     /// Download MLX, build `trellis` and link it into ~/.local/bin.
     Setup,
+    /// Build the version of Hullyeah that `trellis edit --quads` needs into `.tools` (the release has no quads
+    /// yet). Leaves a `hullyeah` you installed yourself alone.
+    Tools,
     /// Rebuild examples/ranger from its text files and pictures (about 10 seconds, CPU only).
     Ranger {
         /// Also make the film (4 to 5 minutes, CPU only).
@@ -34,6 +37,7 @@ enum Task {
 fn main() -> Result<()> {
     match Cli::parse().task {
         Task::Setup => setup(),
+        Task::Tools => tools(),
         Task::Ranger { film } => ranger(film),
         Task::Bench(b) => bench::run(b),
     }
@@ -70,6 +74,16 @@ pub fn output(program: &str, args: &[&OsStr]) -> Result<Vec<u8>> {
 #[macro_export]
 macro_rules! args {
     ($($a:expr),* $(,)?) => { &[$(std::ffi::OsStr::new($a)),*] };
+}
+
+/// The commit that was tested here.
+const HULLYEAH: [&str; 2] = ["https://github.com/wrong-nebula/hullyeah", "8f1f97c746dcc5f4b2a5a5c859e2705a7d86d4ec"];
+
+fn tools() -> Result<()> {
+    let root = root()?;
+    let to = root.join(".tools");
+    let [from, rev] = HULLYEAH;
+    run("cargo", args!["install", "--locked", "--git", from, "--rev", rev, "--root", &to, "hullyeah-cli"], &root, false)
 }
 
 /// MLX 0.32.2, one build per macOS generation: https://pypi.org/project/mlx-metal/0.32.2/#files
