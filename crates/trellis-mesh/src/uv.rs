@@ -100,31 +100,40 @@ struct Chart {
 }
 
 /// Flattens the chart, or cuts it into flatter ones until that works.
-fn flatten_or_cut(v: &[[f32; 3]], verts: &[u32], faces: &[[u32; 3]], cone: f32, out: &mut Vec<Chart>) {
+fn flatten_or_cut(v: &[[f32; 3]], verts: &[u32], faces: &[[u32; 3]], cone: f32, quads: bool, out: &mut Vec<Chart>) {
     let positions: Vec<[f32; 3]> = verts.iter().map(|&i| v[i as usize]).collect();
     if let Some(uv) = flatten::flatten(&positions, faces) {
         out.push(Chart { verts: verts.to_vec(), uv, faces: faces.to_vec() });
         return;
     }
+    // A quad that cannot be laid flat in one piece becomes two triangles after all.
+    let quads = quads && faces.len() > 2;
     // A cone of zero leaves single triangles, which are always flat.
     let cone = if cone > 0.05 { 0.6 * cone } else { 0.0 };
-    let parts = charts::compute_charts(&positions, faces, &ChartParams { cone_thresh: cone, ..Default::default() });
+    let parts = charts::compute_charts(&positions, faces, &ChartParams { cone_thresh: cone, quads, ..Default::default() });
     for i in 0..parts.count {
         let (vm, fs) = parts.chart(i);
         let vm: Vec<u32> = vm.iter().map(|&j| verts[j as usize]).collect();
-        flatten_or_cut(v, &vm, fs, cone, out);
+        flatten_or_cut(v, &vm, fs, cone, quads, out);
     }
 }
 
 /// Splits the mesh into flat charts and packs them into a texture of `size x size` texels, at least two
 /// texels apart.
 pub fn unwrap_for(mesh: &Mesh, size: u32) -> UvMesh {
+    unwrap_with(mesh, size, false)
+}
+
+/// [`unwrap_for`] a mesh in which every two triangles in a row are a quad (`quads`): no seam cuts through one.
+pub fn unwrap_with(mesh: &Mesh, size: u32, quads: bool) -> UvMesh {
     let t0 = Instant::now();
     let (s, to_input) = remove_degenerate(mesh);
     if s.faces.is_empty() {
         return UvMesh::default();
     }
-    let params = ChartParams::default();
+    // Without all its triangles the pairs no longer match.
+    let quads = quads && s.faces.len() == mesh.faces.len();
+    let params = ChartParams { quads, ..Default::default() };
     let clusters = charts::compute_charts(&s.vertices, &s.faces, &params);
     let t1 = Instant::now();
     let flat: Vec<Vec<Chart>> = (0..clusters.count)
@@ -132,7 +141,7 @@ pub fn unwrap_for(mesh: &Mesh, size: u32) -> UvMesh {
         .map(|i| {
             let (vm, fs) = clusters.chart(i);
             let mut out = Vec::new();
-            flatten_or_cut(&s.vertices, vm, fs, params.cone_thresh, &mut out);
+            flatten_or_cut(&s.vertices, vm, fs, params.cone_thresh, quads, &mut out);
             out
         })
         .collect();

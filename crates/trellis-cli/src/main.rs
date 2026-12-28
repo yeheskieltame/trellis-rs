@@ -1,6 +1,7 @@
 mod errors;
 mod mcp;
 mod pack;
+mod quads;
 mod rig;
 mod run;
 mod setup;
@@ -77,6 +78,10 @@ struct EditArgs {
     /// Target triangle count.
     #[arg(long)]
     faces: Option<usize>,
+    /// Rebuild the surface from about this many quads (four sided faces) that follow the shape, for editing,
+    /// subdividing and animating. OBJ holds them as quads, GLB as pairs of triangles. Needs `cargo xtask tools`.
+    #[arg(long, conflicts_with = "faces", value_name = "N")]
+    quads: Option<usize>,
     /// Extra files `<output>_lod1`, `_lod2`, ... each with half the triangles of the one before.
     #[arg(long, value_name = "N")]
     lods: Option<usize>,
@@ -139,6 +144,7 @@ impl EditArgs {
             smooth: self.smooth,
             mirror: self.mirror,
             faces: self.faces,
+            quads: self.quads,
             lods: self.lods.unwrap_or(0),
             smooth_angle: self.smooth_angle,
             normal_map: self.normal_map,

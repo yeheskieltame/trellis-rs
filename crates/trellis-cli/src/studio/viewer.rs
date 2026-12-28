@@ -502,8 +502,15 @@ impl Scene {
             }
         }
         let faces: Vec<[u32; 3]> = order.iter().map(|&f| m.mesh.faces[f as usize]).collect();
-        let mut edges: Vec<[u32; 2]> =
-            faces.par_iter().flat_map_iter(|f| [[f[0], f[1]], [f[1], f[2]], [f[2], f[0]]]).map(|[a, b]| [a.min(b), a.max(b)]).collect();
+        let mut edges: Vec<[u32; 2]> = order
+            .par_iter()
+            .flat_map_iter(|&k| {
+                let f = m.mesh.faces[k as usize];
+                // The line between the two halves of a quad is none of its edges.
+                let inside = m.quads.then_some(if k % 2 == 0 { 2 } else { 0 });
+                (0..3).filter(move |e| Some(*e) != inside).map(move |e| (f[e], f[(e + 1) % 3])).map(|(a, b)| [a.min(b), a.max(b)])
+            })
+            .collect();
         edges.par_sort_unstable();
         edges.dedup();
 

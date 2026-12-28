@@ -17,6 +17,7 @@ pub mod mesh;
 pub mod model;
 pub mod paint;
 pub mod preview;
+pub mod quads;
 pub mod remesh;
 pub mod rig;
 pub mod sculpt;
@@ -148,7 +149,15 @@ pub fn export_glb(raw: &VoxelOutput, opts: &ExportOptions, path: &Path) -> anyho
         let v = to_y_up([t[0], t[1], t[2]]);
         *t = [v[0], v[1], v[2], t[3]];
     }
-    let asset = asset::Asset { mesh: uv, tangents, maps, factors: ([1.0; 4], 1.0, 1.0), double_sided: !opts.remesh, alpha_blend: false };
+    let asset = asset::Asset {
+        mesh: uv,
+        tangents,
+        maps,
+        factors: ([1.0; 4], 1.0, 1.0),
+        double_sided: !opts.remesh,
+        alpha_blend: false,
+        quads: false,
+    };
     timed("write file", || asset.save(path))?;
     let uv = &asset.mesh;
     Ok(ExportStats {

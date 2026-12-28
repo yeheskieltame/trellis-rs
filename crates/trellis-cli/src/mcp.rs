@@ -201,6 +201,7 @@ fn schema_edit() -> Value {
             "mirror": { "type": "string", "enum": ["x", "y", "z", "-x", "-y", "-z"], "description": "Mirror the half on this side onto the other. Y is up." },
             "smooth_angle": { "type": "number", "default": 180, "description": "Edges sharper than this many degrees are shaded hard." },
             "keep_parts": { "type": "integer", "description": "Keep only the N largest separate parts, counted after a remesh." },
+            "quads": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Rebuild the surface from about this many quads that follow the shape, for editing, subdividing and animating (not together with faces). OBJ holds them as quads, GLB as pairs of triangles. Needs `cargo xtask tools`." },
             "min_part": { "type": "number", "default": 0.0001, "description": "Parts with less than this share of the surface are removed." },
             "size": { "type": "number", "description": "Scale so the longest side has this length in metres." },
             "ground": { "type": "boolean", "default": false, "description": "Move the origin to the centre of the base." },
