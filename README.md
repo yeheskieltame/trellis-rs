@@ -10,6 +10,7 @@ original weights. The networks match the PyTorch release to float precision (fp3
 so you get the same models without Python, CUDA or a cloud account.
 
 - **Generate:** one image in, a PBR `.glb` out (base colour, metallic, roughness, alpha).
+- **Carve:** a coloured model from a front and a side picture in about a second, without any AI model or download.
 - **Clean up any model:** GLB, OBJ or STL, also ones made elsewhere. Repair, polygon budget, levels of
   detail, normal and occlusion maps, watertight remesh, smoothing, mirroring, scale. The texture is
   baked onto the new mesh. Seconds, CPU only.
@@ -67,6 +68,7 @@ trellis generate photo.png -o chair.glb
 |---|---|
 | A window with everything in it | `trellis ui` |
 | A 3D model from a photo | `trellis generate photo.png -o chair.glb` |
+| A model from drawings, no AI model needed | `trellis carve front.png --right side.png --back back.png` |
 | Find out what is wrong with a model | `trellis inspect chair.glb` |
 | Fewer polygons, repairs | `trellis edit chair.glb --faces 20000 --normal-map` |
 | A file for a 3D printer, 10 cm | `trellis edit chair.glb --remesh 256 --size 0.1 --ground -o chair.stl` |
@@ -99,12 +101,40 @@ trellis generate photo.png -o chair.glb
 ```sh
 trellis generate photo.png -o chair.glb                       # default quality
 trellis generate photo.png -o chair.glb --pipeline 512        # fast draft
+trellis generate photo.png -o chair.glb --turbo               # about half the time
 trellis generate photo.png -o chair.glb --faces 200000 --texture-size 2048 --normal-map
 ```
+
+**Faster: `--turbo`.** It swaps the two shape models for [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo)
+by Voyager (MIT), which need 4 steps instead of 12, and takes 6 better steps for the texture. Get them once with
+`trellis setup --turbo` (5 GB more).
+
+| Measured on an M5, 16 GB | Original | `--turbo` |
+|---|---|---|
+| Boombox, `1024_cascade`, whole run | 139 s | 76 s |
+| Crown with very fine detail, `1024_cascade`, whole run | 371 s | 193 s |
+| Eight real objects at `512`, mean distance to the real shape | 0.95% | 0.94% |
+
+At `512` the shapes are as good as the original's. At `1024` very fine ornament came out softer on the crown, so take the
+original for the final version of such an object.
 
 Any background works. A transparent PNG skips background removal. Each run also writes
 `chair.preview.png`, the photo next to four views of the result, so you can check it at a glance.
 16 GB is enough, but close other heavy apps before the default pipeline or it starts swapping.
+
+## Carve: pictures to a model without AI
+
+```sh
+trellis carve front.png --right side.png --back back.png --height 1.8 -o ranger.glb
+```
+
+The outlines cut the shape out of a block, a balloon rounds it, and the pictures paint it. It takes about a second on the CPU and
+needs no download. The mesh is closed, so `trellis rig` and `trellis pack` can take it from there.
+
+![Three drawings carved into a model in about a second](docs/img/carve.jpg)
+
+It wants pictures taken straight on, with a transparent or plain light background. One picture is enough for simple
+things. What no outline shows, such as the hollow of a cup, stays filled; for a photo from an angle use `generate`.
 
 ## Clean up and optimise
 

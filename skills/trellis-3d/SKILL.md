@@ -1,6 +1,6 @@
 ---
 name: trellis-3d
-description: Turn one image of an object into a textured PBR 3D model (.glb) locally on this Mac with TRELLIS.2, and clean up or optimise any GLB, OBJ or STL (`trellis` CLI or `trellis mcp`). Use when asked to make a 3D model, 3D asset, GLB or mesh from a picture, photo, render or product shot, or to inspect, repair, reduce polygons, bake normal maps, make LODs, remesh, make watertight for 3D printing, smooth, mirror, resize, convert, preview or re-export a 3D model, or to build a character from drawings, texture a model from pictures, rig, animate or film one.
+description: Turn one image of an object into a textured PBR 3D model (.glb) locally on this Mac with TRELLIS.2, and clean up or optimise any GLB, OBJ or STL (`trellis` CLI or `trellis mcp`). Use when asked to make a 3D model, 3D asset, GLB or mesh from a picture, photo, render or product shot, or to inspect, repair, reduce polygons, bake normal maps, make LODs, remesh, make watertight for 3D printing, smooth, mirror, resize, convert, preview or re-export a 3D model, or to build a model or character from drawings without an AI model, texture a model from pictures, rig, animate or film one.
 ---
 
 # trellis: image to 3D on Apple Silicon
@@ -14,6 +14,7 @@ Same weights and same results as the original PyTorch release.
 | The user wants | Do |
 |---|---|
 | a 3D model from a photo or picture | `generate`, look at the preview, then `pack` or `edit` if it is for a game or for printing |
+| a model from drawings or pictures straight from the front and side, or no models and no GPU | `carve`: about a second, no AI model |
 | a model for a game engine | `pack model.glb` |
 | a walking figure for a game | `edit --faces 15000 --normal-map`, then `rig`, then `pack` the rigged file: the walk is in `<name>.animated.glb` |
 | to know what is wrong with a model | `inspect`, then `edit` with the options it advises |
@@ -65,6 +66,9 @@ trellis generate photo.jpg -o out/chair.glb --json
   background removal and gives the cleanest cut-out.
 - `--pipeline 1024_cascade` (default, the original's default, most detail): about 6 minutes on
   an M5 16 GB. `--pipeline 512`: about 75 s, less fine detail. Use 512 for drafts and iteration.
+- `--turbo`: about half the time (measured 139 s to 76 s, and 371 s to 193 s, at `1024_cascade`; about 40 s at `512`). Needs `trellis setup
+  --turbo` once (5 GB); `ready` in `doctor` then says `512_turbo` and `1024_cascade_turbo`. As good as the original at `512`; very
+  fine ornament at `1024` gets softer, so leave it out for the final version of such an object. Not for `pixal3d`.
 - Time depends on object complexity (more surface = more tokens). The GPU is fully busy; run one
   job at a time.
 - `--seed N` gives a different but reproducible result. `--faces 200000 --texture-size 2048`
@@ -135,6 +139,25 @@ Animations, skins and morph targets are not kept; the result lists them under `n
 The edit result holds `output`, `files` (with LODs), `before`, `after` (check `after.watertight`
 for printing), `steps` and `preview`.
 
+## From pictures without an AI model: carve
+
+```sh
+trellis carve front.png --right side.png --back back.png --height 1.8 -o ranger.glb --json   # about 1 s, CPU
+trellis carve sign.png --depth 0.1 --square 1 -o sign.glb --json                             # one picture
+```
+
+The outlines cut the shape, the pictures paint it; the result is one closed mesh, ready for `rig` and `pack`. The result
+holds `output`, `faces`, `seen` (share of the surface a picture shows) and `preview`.
+
+- Pictures: transparent, or a plain light background with room around the object; straight on (a photo from an angle gives a
+  skewed shape); the whole object standing on the same ground in each. Drawings with parallel projection are best.
+- `--right`: a figure looks to the right in this picture. `--left`: to the left. One side is enough. Without `--back` the
+  front shows through on the back.
+- One picture gives a shape as deep as its outline is round. `--depth` sets the depth as a share of the width.
+- `--square 0..1`: 0 rounds between the outlines (people, animals, pots), 1 keeps it a box (crates, signs, books).
+- It cannot know what no outline shows: hollows stay filled, a face is only as deep as its profile. For close-ups use `sculpt`
+  for the head, for a photo from an angle `generate`.
+
 ## Characters: sculpt, paint, rig, film
 
 CPU only, seconds each (film: about 0.7 s per frame). A complete example with all files is
@@ -147,7 +170,8 @@ trellis rig ranger.glb -o ranger.rigged.glb --json   # "bones", "clips" (with "t
 trellis film ranger.rigged.glb -o ranger.mp4 --clip walk --seconds 6.8 --json
 ```
 
-**From nothing to a character:** draw front, side and back with parallel projection (an A-pose, plain light grey
+**From nothing to a character:** the quick way is `carve` from a front and a side drawing, good for figures seen from some
+distance. For close-ups draw front, side and back with parallel projection (an A-pose, plain light grey
 background, the same height in all of them), plus the head up close. Measure widths and depths in the drawings. Model hard things
 (clothes, belts, boots) with Sculta lofts from those numbers and soft ones with `sculpt`. Paint, look, fix, repeat.
 
@@ -214,7 +238,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 | exit | code | meaning / what to do |
 |---|---|---|
 | 2 | `usage` | bad flags; see `trellis --help` |
-| 3 | `models_missing` | run `trellis setup` |
+| 3 | `models_missing` | run `trellis setup`, or what `hint` says |
 | 3 | `auth_required` | a human must accept the DINOv3 license and log in (see above) |
 | 4 | `invalid_input` | the image or file is missing or unreadable |
 | 5 | `out_of_memory` | close other GPU-heavy apps, or use `--pipeline 512` |
@@ -233,7 +257,7 @@ Final line `{"type":"error","ok":false,"error":{"code","message","hint"}}`, and 
 `trellis mcp` serves the same features over the Model Context Protocol (stdio). Tools:
 `read_guide` (this file), `check_setup`, `download_models`, `generate_3d` (returns a job id), `get_job` (waits up to 55 s
 per call, returns the preview image when done), `list_jobs`, `export_glb`, `preview_glb`,
-`inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `rig_model`, `film_model`, `sculpt_model`, `paint_model`, `edit_model` (same options as `trellis edit`, with underscores; waits for the
+`inspect_model`, `pack_model` (the whole finish for a game, as `trellis pack`), `rig_model`, `film_model`, `carve_model` (pictures to model without an AI model), `sculpt_model`, `paint_model`, `edit_model` (same options as `trellis edit`, with underscores; waits for the
 result by default).
 
 - Claude Code: `claude mcp add --scope user trellis -- ~/.local/bin/trellis mcp`

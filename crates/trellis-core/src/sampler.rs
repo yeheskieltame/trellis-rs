@@ -15,6 +15,10 @@ pub struct SamplerParams {
     pub guidance_rescale: f32,
     pub guidance_interval: [f32; 2],
     pub rescale_t: f32,
+    /// Second order steps (Adams-Bashforth): each also uses the velocity of the step before, so fewer
+    /// steps reach the same accuracy. The original uses plain Euler steps.
+    #[serde(default)]
+    pub multistep: bool,
 }
 
 pub const SIGMA_MIN: f32 = 1e-5;
@@ -112,6 +116,8 @@ pub fn sample(model: &mut dyn Denoiser, noise: &Array, p: &SamplerParams, mut on
     let mut x = noise.clone();
     let pairs = timesteps(p.steps, p.rescale_t);
     let total = pairs.len();
+    // Velocity and length of the step before, and whether it was guided.
+    let mut before: Option<(Array, f32, bool)> = None;
     for (i, (t, t_prev)) in pairs.into_iter().enumerate() {
         let in_interval = p.guidance_interval[0] <= t && t <= p.guidance_interval[1];
         let g = if in_interval { p.guidance_strength } else { 1.0 };
@@ -134,9 +140,47 @@ pub fn sample(model: &mut dyn Denoiser, noise: &Array, p: &SamplerParams, mut on
             }
             pred
         };
-        x = &x - &(&pred * (t - t_prev));
+        let h = t - t_prev;
+        // Guidance switches on and off abruptly: never extrapolate across that.
+        let step = match &before {
+            Some((last, h0, guided)) if p.multistep && *guided == (g != 1.0) => &pred + (&pred - last) * (h / (2.0 * h0)),
+            _ => pred.clone(),
+        };
+        x = &x - &(&step * h);
         x.eval()?;
+        before = p.multistep.then_some((pred, h, g != 1.0));
         on_step(i + 1, total);
     }
     Ok(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// dx/dt = x, whose exact solution shrinks x(1) by e on the way to t = 0.
+    struct Growth;
+
+    impl Denoiser for Growth {
+        fn predict(&mut self, x_t: &Array, _: f32, with_neg: bool) -> Result<(Array, Option<Array>)> {
+            Ok((x_t.clone(), with_neg.then(|| x_t.clone())))
+        }
+    }
+
+    #[test]
+    fn six_second_order_steps_beat_twelve_euler_steps() {
+        let error = |steps, multistep| {
+            let p = SamplerParams {
+                steps,
+                guidance_strength: 1.0,
+                guidance_rescale: 0.0,
+                guidance_interval: [0.0, 1.0],
+                rescale_t: 1.0,
+                multistep,
+            };
+            let x = sample(&mut Growth, &Array::from_slice(&[1.0f32, 2.0], &[1, 1, 2]), &p, |_, _| ()).unwrap();
+            (x.as_slice::<f32>()[0] - (-1f32).exp()).abs()
+        };
+        assert!(error(6, true) < error(12, false) / 2.0, "{} against {}", error(6, true), error(12, false));
+    }
 }

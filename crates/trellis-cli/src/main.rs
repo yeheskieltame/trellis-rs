@@ -172,6 +172,10 @@ enum Cmd {
         /// Sampling steps per stage (default 12, from the model's pipeline.json).
         #[arg(long)]
         steps: Option<usize>,
+        /// About half the time; very fine detail gets softer at 1024: distilled shape models by Voyager (get them with
+        /// `trellis setup --turbo`, 5 GB) and fewer, better texture steps. Not for `pixal3d`.
+        #[arg(long)]
+        turbo: bool,
         /// Also save the raw voxel output (for `trellis export` without inference).
         #[arg(long)]
         save_raw: Option<PathBuf>,
@@ -273,6 +277,37 @@ enum Cmd {
         #[arg(long)]
         no_preview: bool,
     },
+    /// Make a coloured model from pictures without any AI model: the outlines cut the shape, the pictures paint
+    /// it. Seconds, CPU only. Pictures: transparent or plain light background, taken straight on.
+    Carve {
+        front: PathBuf,
+        /// Its left side: a figure looks to the left in this picture.
+        #[arg(long)]
+        left: Option<PathBuf>,
+        /// Its right side: a figure looks to the right in this picture.
+        #[arg(long)]
+        right: Option<PathBuf>,
+        #[arg(long)]
+        back: Option<PathBuf>,
+        /// Output .glb (default: <front>.glb).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Height in metres.
+        #[arg(long, default_value_t = 1.0)]
+        height: f32,
+        /// Without a side picture: depth as a share of the width (default: as deep as the outline is round).
+        #[arg(long)]
+        depth: Option<f32>,
+        /// 0 rounds the shape between the outlines, 1 keeps it as square as a box.
+        #[arg(long, default_value_t = 0.0)]
+        square: f32,
+        #[arg(long, default_value_t = 20_000)]
+        faces: usize,
+        #[arg(long, default_value_t = 2048)]
+        texture_size: u32,
+        #[arg(long)]
+        no_preview: bool,
+    },
     /// Colour a model from pictures of its front, sides and back: base colour, roughness and normal map.
     /// The plan is JSON. Format: `trellis guide`.
     Paint {
@@ -308,6 +343,9 @@ enum Cmd {
         /// Only the files needed for this pipeline (default: both TRELLIS.2 pipelines).
         #[arg(long)]
         pipeline: Option<PipelineType>,
+        /// The fast shape models for `generate --turbo` instead of the original ones.
+        #[arg(long)]
+        turbo: bool,
         /// Keep this file updated with the latest download event (JSON), for runs in the background.
         #[arg(long)]
         progress_file: Option<PathBuf>,
@@ -369,7 +407,7 @@ impl Output {
 
 fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
     match cmd {
-        Cmd::Generate { image, output, seed, pipeline, fov, steps, save_raw, progress_file, export } => {
+        Cmd::Generate { image, output, seed, pipeline, fov, steps, turbo, save_raw, progress_file, export } => {
             out.progress_file = progress_file;
             let params = GenerateParams {
                 image,
@@ -382,6 +420,7 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
                 seed,
                 fov,
                 steps,
+                turbo,
                 save_raw,
                 export: export.params(),
             };
@@ -407,6 +446,10 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
             rig::film(&rig::FilmJob { input, output, clip, seconds, fps, width, height, from, sweep, zoom, look })
         }
         Cmd::Sculpt { input, output, no_preview } => run::sculpt(&input, output, !no_preview),
+        Cmd::Carve { front, left, right, back, output, height, depth, square, faces, texture_size, no_preview } => {
+            let carve = trellis_mesh::carve::Carve { front, left, right, back, height, depth, square, faces, texture_size };
+            run::carve(&run::CarveJob { output, carve }, !no_preview)
+        }
         Cmd::Paint { plan, output, no_preview } => run::paint(&plan, output, !no_preview),
         Cmd::Inspect { input } => run::inspect(&input),
         Cmd::Preview { glb, output, reference, size, wireframe } => {
@@ -420,9 +463,9 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
             Ok(json!({ "type": "result", "ok": true, "preview": run::absolute(&output) }))
         }
         Cmd::Doctor => Ok(setup::doctor()),
-        Cmd::Setup { pipeline, progress_file } => {
+        Cmd::Setup { pipeline, turbo, progress_file } => {
             out.progress_file = progress_file;
-            setup_models(pipeline, out)
+            setup_models(pipeline, turbo, out)
         }
         Cmd::Mcp => {
             mcp::serve()?;
@@ -440,12 +483,12 @@ fn execute(cmd: Cmd, out: &mut Output) -> anyhow::Result<Value> {
     }
 }
 
-fn setup_models(pipeline: Option<PipelineType>, out: &Output) -> anyhow::Result<Value> {
+fn setup_models(pipeline: Option<PipelineType>, turbo: bool, out: &Output) -> anyhow::Result<Value> {
     let mut downloaded = Vec::new();
     // A repo update moves `refs/main` to a new snapshot; repeat so files of the
     // old snapshot are linked into the new one (blobs are reused, not refetched).
     for _ in 0..3 {
-        let todo: Vec<_> = setup::status(pipeline).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect();
+        let todo: Vec<_> = setup::status(pipeline, turbo).into_iter().filter(|(_, p)| p.is_none()).map(|(m, _)| m).collect();
         if todo.is_empty() {
             break;
         }

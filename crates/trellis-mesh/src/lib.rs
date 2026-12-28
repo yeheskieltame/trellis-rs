@@ -5,6 +5,7 @@
 pub mod asset;
 pub mod bake;
 pub mod bvh;
+pub mod carve;
 pub mod clean;
 pub mod edit;
 pub mod extract;

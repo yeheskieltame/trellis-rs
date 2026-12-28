@@ -142,7 +142,7 @@ fn a_photo_becomes_a_model_or_says_why_not() {
 
     fake(r#"echo '{"ok":false,"error":{"message":"not enough memory"}}' > "$last""#);
     h.state_mut().take(vec![photo.clone()]);
-    h.state_mut().photo.as_mut().unwrap().ready = [true, true];
+    h.state_mut().photo.as_mut().unwrap().ready = [Some(true); 2];
     h.run_steps(20);
     press(&mut h, "Buat model 3D");
     finish(&mut h);
@@ -250,14 +250,14 @@ fn a_picture_and_a_film_show_in_the_window() {
 fn missing_models_are_downloaded_from_the_window() {
     let (mut h, _turn, home) = window([900.0, 600.0], false);
     let script = home.join("setup");
-    let body = r#"[ "$1 $2 $3" = "setup --pipeline 1024_cascade" ] || exit 1
+    let body = r#"[ "$1 $2 $3" = "setup --pipeline 1024_cascade" ] && [ "$4" != "--turbo" ] || exit 1
 echo '{"type":"download","file":"a/flow.safetensors","bytes":1000000,"total_bytes":4000000}' > "$last"; sleep 1
 echo '{"type":"result","ok":false}' > "$last""#;
     std::fs::write(&script, format!("#!/bin/sh\nfor last; do :; done\n{body}\n")).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     h.state_mut().exe = script;
     h.state_mut().take(vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ranger/views/front.jpg")]);
-    h.state_mut().photo.as_mut().unwrap().ready = [false, false];
+    h.state_mut().photo.as_mut().unwrap().ready = [None, None];
     h.run_steps(40);
     press(&mut h, "Download the models, 15 GB");
     std::thread::sleep(Duration::from_millis(500));
