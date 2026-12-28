@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use anyhow::{bail, Context};
+use mlx_rs::ops::indexing::IndexOp;
 use mlx_rs::{fast, ops, Array, Dtype};
 use serde::Deserialize;
 
@@ -48,6 +49,25 @@ struct ConfigFile {
     args: DecoderConfig,
 }
 
+/// Voxels one step works on at a time. The finest grid has millions of them, and widening all at once took
+/// 9 GB, which a 16 GB Mac can only swap.
+const ROWS: i32 = 1 << 20;
+
+/// `f` for every row of `x` on its own, a slice of rows at a time.
+fn by_rows(x: &Array, f: impl Fn(&Array) -> Result<Array>) -> Result<Array> {
+    let n = x.dim(0);
+    if n <= ROWS {
+        return f(x);
+    }
+    let mut done = Vec::new();
+    for from in (0..n).step_by(ROWS as usize) {
+        let part = f(&x.index((from..(from + ROWS).min(n), ..)))?;
+        part.eval()?;
+        done.push(part);
+    }
+    Ok(ops::concatenate(&done, 0)?)
+}
+
 struct ConvNeXt {
     conv: SparseConv3d,
     norm: LayerNorm,
@@ -70,8 +90,7 @@ impl ConvNeXt {
         let h = profile::time(
             || format!("convnext norm+mlp r{}", x.layout.res),
             || {
-                let h = self.norm.forward(&h)?;
-                let h = self.fc2.forward(&silu(&self.fc1.forward(&h)?)?)?;
+                let h = by_rows(&h, |h| self.fc2.forward(&silu(&self.fc1.forward(&self.norm.forward(h)?)?)?))?;
                 Ok(&h + &x.feats)
             },
         )?;
@@ -110,22 +129,27 @@ impl C2SBlock {
             (None, None) => bail!("decoder without subdivision prediction needs guide subdivisions"),
         };
         let res = x.layout.res;
-        let h = profile::time(|| format!("c2s norm1 r{res}"), || silu(&self.norm1.forward(&x.feats)?))?;
-        let h = self.conv1.forward(&x.replace(h))?.feats;
+        // One name for every step, so that the arrays of the step before are free again.
+        let mut h = profile::time(|| format!("c2s norm1 r{res}"), || by_rows(&x.feats, |f| silu(&self.norm1.forward(f)?)))?;
+        h = self.conv1.forward(&x.replace(h))?.feats;
+        h.eval()?;
         let (child, idx) = profile::time(|| format!("c2s layout (cpu) r{res}"), || Ok(channel_to_spatial(&x.layout, &sub)))?;
         let n = x.len() as i32;
-        let (xs, h) = profile::time(
+        h = h.reshape(&[n * 8, self.out_channels])?;
+        h = profile::time(
             || format!("c2s rearrange+norm2 r{res}"),
             || {
-                let h = h.reshape(&[n * 8, self.out_channels])?.take_axis(&idx, 0)?;
-                let xs = x.feats.reshape(&[n * 8, self.in_channels / 8])?.take_axis(&idx, 0)?;
-                Ok((xs, silu(&self.norm2.forward(&h)?)?))
+                let h = by_rows(&idx.reshape(&[-1, 1])?, |i| silu(&self.norm2.forward(&h.take_axis(i.reshape(&[-1])?, 0)?)?))?;
+                h.eval()?;
+                Ok(h)
             },
         )?;
-        let h = self.conv2.forward(&SparseTensor::new(child.clone(), h))?.feats;
+        h = self.conv2.forward(&SparseTensor::new(child.clone(), h))?.feats;
+        h.eval()?;
         let out = profile::time(
             || format!("c2s skip r{res}"),
             || {
+                let xs = x.feats.reshape(&[n * 8, self.in_channels / 8])?.take_axis(&idx, 0)?;
                 let rep = self.out_channels / (self.in_channels / 8);
                 let m = xs.dim(0);
                 let skip = ops::broadcast_to(xs.expand_dims(-1)?, &[m, self.in_channels / 8, rep])?.reshape(&[m, self.out_channels])?;
@@ -201,6 +225,7 @@ impl SlatDecoder {
         for (i, blocks) in self.levels.iter().enumerate() {
             for b in blocks {
                 h = b.forward(&h)?;
+                h.feats.eval()?;
             }
             if let Some(up) = self.ups.get(i) {
                 let (nh, sub) = up.forward(&h, guide.map(|g| &g[i]))?;
@@ -211,10 +236,7 @@ impl SlatDecoder {
         }
         let out = profile::time(
             || "output layer".into(),
-            || {
-                let f = fast::layer_norm(h.feats.as_dtype(Dtype::Float32)?, None, None, 1e-5)?;
-                self.output_layer.forward(&f)
-            },
+            || by_rows(&h.feats, |f| self.output_layer.forward(&fast::layer_norm(f.as_dtype(Dtype::Float32)?, None, None, 1e-5)?)),
         )?;
         Ok(Decoded { out: h.replace(out), subs })
     }
@@ -229,6 +251,7 @@ impl SlatDecoder {
             }
             for b in blocks {
                 h = b.forward(&h)?;
+                h.feats.eval()?;
             }
             h = self.ups[i].forward(&h, None)?.0;
             h.feats.eval()?;
