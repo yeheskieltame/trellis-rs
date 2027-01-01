@@ -285,11 +285,17 @@ Without skill or MCP an agent can run `trellis guide`, which prints the same gui
 
 ## How it is built
 
-| Crate | What it does |
+| Folder | What it does |
 |---|---|
 | `crates/trellis-core` | The networks on the GPU through [mlx-rs](https://github.com/oxideai/mlx-rs): DINOv3, BiRefNet, the flow transformers, sparse decoders, fused Metal kernels |
 | `crates/trellis-mesh` | The mesh side on the CPU with rayon: extraction, remesh, simplification, UV unwrap, texture bake, cleanup, GLB writer, preview renderer. No GPU code, builds anywhere |
 | `crates/trellis-cli` | The `trellis` binary: CLI, MCP server, Studio |
+| `crates/xtask` | The chores: `cargo xtask setup`, `tools`, `ranger`, `bench` |
+
+Other folders: `examples/ranger` (a character from start to finish), `bench` (comparison with other models), `parity`
+(checks against the original), `docs` (specs and pictures), `skills` (the agent guide), `licenses` and `vendor` (third-party).
+Ignored by git: `target` (builds), `.mlx-dist` and `.tools` (needed by `trellis` when it runs), `out` (results) and
+`reference` (the original code, for `parity` and `bench`).
 
 MLX comes prebuilt from its official release, so building needs no Metal toolchain. `parity/` holds the
 scripts that compare every network with the PyTorch original. `AGENTS.md` is the map for contributors.
