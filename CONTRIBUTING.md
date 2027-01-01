@@ -19,7 +19,7 @@ CI uses the newest stable Rust, whose clippy knows more lints than older ones: r
 
 ```sh
 cargo fmt --all
-cargo clippy --workspace --release
+cargo clippy --workspace --release --all-targets -- -D warnings
 cargo test -p trellis-mesh --release
 cargo test -p trellis-cli --release
 ```
@@ -30,6 +30,8 @@ cargo test -p trellis-cli --release
   Put the numbers in the pull request.
 - **Keep the CLI and MCP contract.** Agents rely on the JSON field names, error codes and exit codes
   documented in `skills/trellis-3d/SKILL.md`. Add fields, don't rename or remove them.
+- **Measure speed and memory.** For changes that touch them, run `cargo xtask bench speed "what changed"` with nothing heavy
+  running and commit `bench/speed.jsonl` with the change. Explain what it calls WORSE.
 - **Show the result.** For mesh or texture changes, attach a `trellis preview` sheet (or a Jolteon
   render) before and after.
 - **Don't edit `vendor/`.** It is a patched copy of `mlx-sys`; explain the change in an issue first.

@@ -30,6 +30,18 @@ pub enum Bench {
         #[arg(required = true)]
         models: Vec<String>,
     },
+    /// Time and peak memory of the usual jobs: adds a line per job to bench/speed.jsonl and compares with the run
+    /// before. About 4 minutes; close heavy apps first.
+    Speed {
+        /// What changed since the last run.
+        note: String,
+        /// Skip the jobs on the GPU, when another program needs it.
+        #[arg(long)]
+        cpu: bool,
+        /// Also `generate` in full quality, 3 to 7 minutes more.
+        #[arg(long)]
+        full: bool,
+    },
     /// Download one Poly Haven model (CC0) as glTF.
     Polyhaven { asset: String, dir: PathBuf },
 }
@@ -39,6 +51,7 @@ pub fn run(b: Bench) -> Result<()> {
         Bench::Run { out, photos, options } => generate(&out, &photos, &options),
         Bench::Score => score(),
         Bench::Pictures { models } => pictures(&models),
+        Bench::Speed { note, cpu, full } => speed(&note, cpu, full),
         Bench::Polyhaven { asset, dir } => polyhaven(&asset, &dir),
     }
 }
@@ -63,6 +76,100 @@ fn truths(bench: &Path) -> Result<Vec<PathBuf>> {
 fn compare_shape(root: &Path) -> Result<PathBuf> {
     start("cargo", args!["build", "-q", "--release", "-p", "trellis-mesh", "--example", "compare_shape"], root, false)?;
     Ok(root.join("target/release/examples/compare_shape"))
+}
+
+/// Every job twice, the better one counts: another program can only make it slower.
+fn speed(note: &str, cpu: bool, full: bool) -> Result<()> {
+    let root = root()?;
+    let (log, raw) = (root.join("bench/speed.jsonl"), root.join("out/bench/speed.trlvox"));
+    let work = root.join("out/bench/speed");
+    std::fs::create_dir_all(&work)?;
+    start("cargo", args!["build", "-q", "--release", "-p", "trellis-cli"], &root, false)?;
+    let text = |program: &str, a: &str| -> Result<String> {
+        let a: Vec<&std::ffi::OsStr> = a.split(' ').map(std::ffi::OsStr::new).collect();
+        Ok(String::from_utf8(output(program, &a)?)?.trim().into())
+    };
+    let (date, commit) = (text("date", "+%F")?, text("git", "describe --always --dirty")?);
+    let chip = format!("{}, {} GB", text("sysctl", "-n machdep.cpu.brand_string")?, text("sysctl", "-n hw.memsize")?.parse::<u64>()? >> 30);
+    let before: Vec<Value> =
+        std::fs::read_to_string(&log).unwrap_or_default().lines().map(serde_json::from_str).collect::<Result<_, _>>()?;
+
+    // The raw output is made once and stays, so that the jobs after it always get the same work.
+    let photo = "../../../examples/ranger/views/head_front.jpg";
+    if !raw.is_file() {
+        ensure!(!cpu, "the first run needs the GPU once, for {}", raw.display());
+        let a = format!("generate {photo} -o first.glb --pipeline 512 --turbo --no-preview --save-raw ../speed.trlvox");
+        measure(&root, &work, &a)?;
+    }
+    let mut jobs = vec![
+        ("export", "export ../speed.trlvox -o big.glb --no-preview"),
+        ("export --close 3", "export ../speed.trlvox -o closed.glb --close 3 --no-preview"),
+        ("edit to 60k, normal map", "edit big.glb -o small.glb --faces 60000 --normal-map --no-preview"),
+        ("sculpt a head", "sculpt ../../../examples/ranger/head.json -o head.glb --no-preview"),
+    ];
+    let (fast, best) = (
+        format!("generate {photo} -o fast.glb --pipeline 512 --turbo --no-preview"),
+        format!("generate {photo} -o best.glb --pipeline 1024_cascade --no-preview"),
+    );
+    jobs.extend((!cpu).then_some(("generate 512 --turbo", fast.as_str())));
+    jobs.extend(full.then_some(("generate 1024", best.as_str())));
+    for (job, command) in jobs {
+        let mut best = measure(&root, &work, command)?;
+        if !job.starts_with("generate") {
+            let again = measure(&root, &work, command)?;
+            best = std::array::from_fn(|i| best[i].min(again[i]));
+        }
+        let [seconds, cpu_seconds, peak_gb] = best;
+        let now = serde_json::json!({ "job": job, "seconds": seconds, "cpu_seconds": cpu_seconds, "peak_gb": peak_gb,
+            "date": date, "commit": commit, "chip": chip, "note": note });
+        let last = before.iter().rev().find(|v| v["job"] == now["job"] && v["chip"] == now["chip"]);
+        println!("{}", compare(&now, last));
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
+        std::io::Write::write_all(&mut f, format!("{now}\n").as_bytes())?;
+    }
+    std::fs::remove_dir_all(&work)?;
+    Ok(())
+}
+
+/// Seconds, seconds of all processor cores together, and the highest memory use in GB, the GPU's included.
+fn measure(root: &Path, work: &Path, command: &str) -> Result<[f64; 3]> {
+    let out = Command::new("nice")
+        .args(["-n", "10", "/usr/bin/time", "-l"])
+        .arg(root.join("target/release/trellis"))
+        .args(command.split(' '))
+        .env("LC_ALL", "C")
+        .current_dir(work)
+        .stdin(Stdio::null())
+        .output()?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    ensure!(out.status.success(), "trellis {command} failed: {said}");
+    usage(&said).with_context(|| format!("no times in: {said}"))
+}
+
+/// Reads what `/usr/bin/time -l` of macOS prints.
+fn usage(said: &str) -> Option<[f64; 3]> {
+    let before = |line: &str, word: &str| -> Option<f64> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words[words.iter().position(|w| *w == word)?.checked_sub(1)?].parse().ok()
+    };
+    let times = said.lines().rev().find(|l| l.contains(" real ") && l.contains(" user "))?;
+    let peak = said.lines().rev().find(|l| l.contains("peak memory footprint"))?;
+    let round = |x: f64| (x * 100.0).round() / 100.0;
+    Some([before(times, "real")?, round(before(times, "user")? + before(times, "sys")?), round(before(peak, "peak")? / 1e9)])
+}
+
+/// One line for people. More than a tenth worse is called out.
+fn compare(now: &Value, last: Option<&Value>) -> String {
+    let mut line = format!("{:<26}", now["job"].as_str().unwrap_or_default());
+    for (key, unit) in [("seconds", "s"), ("cpu_seconds", "s cpu"), ("peak_gb", "GB")] {
+        let value = now[key].as_f64().unwrap_or_default();
+        line += &format!("{value:>9.2} {unit}");
+        if let Some(old) = last.and_then(|v| v[key].as_f64()).filter(|&old| old > 0.0) {
+            let change = (value / old - 1.0) * 100.0;
+            line += &format!(" ({change:+.0}%{})", if change > 10.0 { " WORSE" } else { "" });
+        }
+    }
+    line
 }
 
 fn generate(out: &Path, photos: &[PathBuf], options: &[String]) -> Result<()> {
@@ -228,6 +335,17 @@ mod tests {
             t,
             "a  n=1  distance 3.00%  F1% 50.0  F2% 80.0  normals 0.900\nb  n=2  distance 1.50%  F1% 50.0  F2% 80.0  normals 0.900\n"
         );
+    }
+
+    #[test]
+    fn reads_the_times_and_calls_out_what_got_worse() {
+        let said = "INFO 3 real things\n       24.13 real       145.39 user         3.00 sys\n  4771712960  peak memory footprint\n";
+        assert_eq!(usage(said), Some([24.13, 148.39, 4.77]));
+        assert_eq!(usage("nothing"), None);
+        let run = |s: f64| serde_json::json!({ "job": "export", "seconds": s, "cpu_seconds": 100.0, "peak_gb": 4.0 });
+        let line = compare(&run(12.0), Some(&run(10.0)));
+        assert!(line.contains("(+20% WORSE)") && line.matches("WORSE").count() == 1, "{line}");
+        assert!(!compare(&run(12.0), None).contains('%'));
     }
 
     #[test]

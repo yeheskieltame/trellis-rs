@@ -170,6 +170,8 @@ const TEXT: &[(&str, &str)] = &[
     ("Coarse", "Kasar"), ("Medium", "Sedang"), ("Fine", "Halus"), ("Smooth", "Haluskan"), ("{0} passes", "{0} kali"),
     ("Mirror", "Cerminkan"), ("{0} side", "Sisi {0}"), ("Longest side in metres", "Sisi terpanjang dalam meter"),
     ("Put on the floor", "Taruh di lantai"), ("Texture and output", "Tekstur dan hasil"), ("Normal map", "Normal map"),
+    ("Close small pits", "Tutup lubang kecil"),
+    ("For hair, fur and feathers; fine creases get shallower", "Untuk rambut dan bulu; lipatan halus jadi lebih dangkal"),
     ("Fine detail stays visible on a light mesh", "Detail halus tetap terlihat di mesh ringan"),
     ("Ambient occlusion", "Bayangan celah"), ("Soft shade in folds and corners", "Bayangan lembut di lipatan dan sudut"),
     ("Texture size", "Ukuran tekstur"), ("As the source", "Ikut asli"), ("Format", "Format"),

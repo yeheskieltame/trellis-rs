@@ -3,7 +3,11 @@
 Turn one photo into a textured 3D model on your Mac, then clean it up for games, the web or 3D printing.
 Everything runs locally, in Rust, on the Apple Silicon GPU.
 
-![A crown made from one photo: the photo, then four views of the generated model](docs/img/crown.jpg)
+![Paijo: the drawing, then three views of the 3D head made from it](docs/img/head.jpg)
+
+*Paijo, a game hero: the drawing on the left, the 3D head on the right. Shape and hair come from `trellis generate` at `512` and
+`--close`. Sharp eyes, face paint and fine strands were added with scripts that are now moving into the tool, see
+[what real work taught us](bench/README.md#learned-from-real-work).*
 
 It is a native port of Microsoft's [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) (4B) with the
 original weights. The networks match the PyTorch release to float precision (fp32 within about 1e-6),
@@ -97,7 +101,7 @@ trellis generate photo.png -o chair.glb
 | Pipeline | Time on an M5, 16 GB | |
 |---|---|---|
 | `1024_cascade` (default) | about 6 minutes | the original's default, most detail |
-| `512` | about 75 seconds | drafts and iteration |
+| `512` | about 75 seconds | drafts and iteration, and the better choice for long wild hair, on which `1024_cascade` can take far longer |
 
 ```sh
 trellis generate photo.png -o chair.glb                       # default quality
@@ -105,6 +109,12 @@ trellis generate photo.png -o chair.glb --pipeline 512        # fast draft
 trellis generate photo.png -o chair.glb --turbo               # about half the time
 trellis generate photo.png -o chair.glb --faces 200000 --texture-size 2048 --normal-map
 ```
+
+**Hair, fur, feathers: `--close 3`.** The model leaves small pits and slits between strands. This closes the ones up to about
+6 cells wide (a cell is 1/512 of the model at `512`) and drops the walls inside, so the polygons go to what you see. Very fine
+creases get a little shallower, so leave it out for engraved things. Also works on `trellis export`, and takes about as long.
+
+![Paijo's hair before and after --close 3](docs/img/close.jpg)
 
 **Faster: `--turbo`.** It swaps the two shape models for [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo)
 by Voyager (MIT), which need 4 steps instead of 12, and takes 6 better steps for the texture. Get them once with
@@ -121,7 +131,10 @@ original for the final version of such an object.
 
 Any background works. A transparent PNG skips background removal. Each run also writes
 `chair.preview.png`, the photo next to four views of the result, so you can check it at a glance.
-16 GB is enough, but close other heavy apps before the default pipeline or it starts swapping.
+
+**Memory.** `--pipeline 512 --turbo` peaks at 5.2 GB, so it runs next to other apps on a 16 GB Mac (12 GB before January 2027, with
+the same result bit for bit). The default pipeline needs about 9 GB for its largest stage: close other heavy apps first, or it
+starts swapping. Every change is timed on the same jobs, see [`bench/speed.jsonl`](bench/speed.jsonl).
 
 ## Carve: pictures to a model without AI
 
@@ -155,17 +168,15 @@ Jolteon (below); without them the rest is still made. `trellis edit --help` list
 
 ```sh
 cargo xtask tools                                                    # once: builds the tool that lays them out
-trellis edit lion.glb --quads 5000 --normal-map -o lion.obj
+trellis edit wolf.glb --quads 5000 --normal-map -o wolf.obj
 ```
-
-![A lion as 4,958 quads: the texture, and the edges that follow its shape](docs/img/quads.jpg)
 
 `--quads N` rebuilds the surface from about N four sided faces that follow the shape, which is what you want for editing,
 subdividing and animating. OBJ keeps them as quads; GLB only knows triangles, so there each quad is a pair.
 [Hullyeah](https://github.com/wrong-nebula/hullyeah) lays them out with several settings at once, the best layout wins, and
 trellis closes gaps, straightens them on the original surface and bakes the texture. It takes 1 to 6 seconds. Animals and people
-come out well (12 to 14% irregular points on the lion and the ranger); models of many thin parts, such as a toy bus, come
-out uneven and may keep a few triangles.
+in one skin come out well (12 to 14% irregular points); figures made of many layers (20% on the example ranger) and models of
+many thin parts, such as a toy bus, come out uneven and may keep a few triangles.
 
 ## Studio
 
@@ -207,7 +218,7 @@ the real object and measured. Lower distance is better.
 | Hunyuan3D 2.0, 50 steps | 1.44% | 52.6% | 75.8% |
 | Hunyuan3D 2.0 turbo | 1.58% | 49.0% | 73.3% |
 
-![Photo, real shape, TRELLIS.2 and Hunyuan3D 2.0 for four of the objects](docs/img/bench.jpg)
+![Photo, real shape, TRELLIS.2 and Hunyuan3D 2.0 for three of the objects](docs/img/bench.jpg)
 
 Left to right: the photo, the real shape, TRELLIS.2 512, Hunyuan3D 2.0. Eight objects and one seed
 show a direction, not a final ranking. Method, caveats and scripts: [`bench/README.md`](bench/README.md).
@@ -251,10 +262,7 @@ program into `~/.local/bin`. The film also needs `brew install ffmpeg`. `trellis
 | A film of it | trellis with Jolteon and ffmpeg | `trellis film game.rigged.glb -o game.mp4` |
 | Add modelled parts | [Sculta](https://github.com/wrong-nebula/sculta) | `load("game.glb")` in a Sculta script (200k triangles at most) |
 
-<img src="docs/img/lion-jolteon.jpg" width="320" alt="A lion made with trellis, reduced to 20,000 triangles and path traced with Jolteon">
-
-A lion from one photo, cut to 20,000 triangles with `trellis edit` in 2 seconds and path traced with
-Jolteon. Hullyeah 0.4.0 drops textures when it writes a file; the fix is in
+Hullyeah 0.4.0 drops textures when it writes a file; the fix is in
 [hullyeah#29](https://github.com/wrong-nebula/hullyeah/pull/29). The tested details for agents are in
 [`skills/trellis-3d/SKILL.md`](skills/trellis-3d/SKILL.md).
 
@@ -292,7 +300,7 @@ Without skill or MCP an agent can run `trellis guide`, which prints the same gui
 | `crates/trellis-cli` | The `trellis` binary: CLI, MCP server, Studio |
 | `crates/xtask` | The chores: `cargo xtask setup`, `tools`, `ranger`, `bench` |
 
-Other folders: `examples/ranger` (a character from start to finish), `bench` (comparison with other models), `parity`
+Other folders: `examples/ranger` (a character from start to finish), `bench` (comparison with other models, speed and memory), `parity`
 (checks against the original), `docs` (specs and pictures), `skills` (the agent guide), `licenses` and `vendor` (third-party).
 Ignored by git: `target` (builds), `.mlx-dist` and `.tools` (needed by `trellis` when it runs), `out` (results) and
 `reference` (the original code, for `parity` and `bench`).
@@ -301,7 +309,8 @@ MLX comes prebuilt from its official release, so building needs no Metal toolcha
 scripts that compare every network with the PyTorch original. `AGENTS.md` is the map for contributors.
 
 Not done yet: `--pipeline pixal3d` ([Pixal3D](https://github.com/TencentARC/Pixal3D), follows the photo's
-camera) is ported but has not had its parity and end to end checks, so treat it as experimental.
+camera) is ported but has not had its parity and end to end checks, so treat it as experimental. Landmarks that fit a drawing onto
+a face, and separate eyes and mouth, are next.
 
 ## Contributing
 

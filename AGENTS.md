@@ -50,6 +50,13 @@ tool, read `skills/trellis-3d/SKILL.md` (also `trellis guide` and the MCP tool `
 - mlx-rs: ops between bf16/f16 arrays and f32 scalars promote to f32 (use `nn::scalar`);
   `use mlx_rs::ops::indexing::IndexOp` for indexing; custom kernels only run on the GPU.
 - Install and usage live in the README (people) and the skill (agents). Change both when a command changes.
+- This tool grows by being used on real assets (the owner's game). When a job needed a workaround outside the tool, build
+  that into the tool, and add a line to "Learned from real work" in `bench/README.md`: the job, what was weak, what changed, the
+  numbers before and after. What is still open goes into the list below it; a line leaves that list when it is done.
+- After a change that touches speed or memory run `cargo xtask bench speed "what changed"` with nothing heavy running, and commit
+  `bench/speed.jsonl` with it. Explain or fix what it calls WORSE. One file for all runs, no copies of old results.
+- Work files go into `out/`, one folder per asset with only its sources, its steps and the current result. Delete drafts and
+  replaced versions in the same job.
 - Keep the CLI/MCP contract stable: JSON field names, error codes and exit codes are documented in
   the skill and relied on by agents.
 

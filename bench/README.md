@@ -1,3 +1,7 @@
+# Benchmarks
+
+Three things live here: how the shapes compare with other models, how fast and light the tool is, and what real work taught us.
+
 # Comparing image to 3D models
 
 Eight real objects with a known shape (4 Google Scanned Objects, CC BY 4.0, from the GoogleResearch
@@ -29,3 +33,38 @@ cd out/bench && ../../reference/.venv-hunyuan/bin/python ../../bench/run_hunyuan
 cargo xtask bench score                      # table per model
 cargo xtask bench pictures trellis512 hy20   # out/bench/pics/clay.png, rendered with Jolteon
 ```
+
+# Speed and memory
+
+```sh
+cargo xtask bench speed "what changed"          # about 4 minutes; --cpu leaves the GPU alone, --full adds the best quality
+```
+
+Runs the usual jobs and adds a line per job to `bench/speed.jsonl`: seconds, seconds of all cores together, the highest memory
+use (the GPU's included), commit and chip. It prints the change against the last run on the same chip and calls out what got more
+than a tenth worse. Other programs make the seconds worse, much less the memory: close them first, and trust a change in seconds
+only when the core seconds agree.
+
+| Measured 2027-01-02 on an M5, 16 GB | Seconds | Peak memory |
+|---|---|---|
+| `generate --pipeline 512 --turbo`, hair | 97 | 5.2 GB (12.0 before) |
+| `export`, 1 million faces | 16 | 3.0 GB |
+| `export --close 3`, 1 million faces | 18 | 2.9 GB |
+| `edit` to 60,000 faces with a normal map | 3.1 | 3.1 GB |
+| `sculpt` a head | 1.1 | 0.4 GB |
+
+# Learned from real work
+
+![Paijo: the drawing, then three views of the 3D head made from it](../docs/img/head.jpg)
+
+| Date | Job | What was weak | What changed |
+|---|---|---|---|
+| 2027-01-02 | Paijo's head with long wild hair, from one drawing: 769,000 faces, and 60,000 for the game | Pits and slits all over the hair, closed by a script outside the tool | `--close` |
+| 2027-01-02 | The first run of `bench speed` | `generate --pipeline 512 --turbo` peaked at 12.0 GB, each stage needs 3 to 4.3 | MLX may keep 1 GB of freed buffers, not all: 5.2 GB, same seconds, same output bit for bit |
+
+Still open, found in the same job:
+- Eyes and face paint from `generate` are blurred. Projecting the drawing onto the face, fitted by about 50 landmarks, fixed it.
+  `paint` needs landmarks for that; today it only takes scale and origin.
+- Thin lines show along the borders of texture charts on smooth skin in close-ups.
+- `1024_cascade` is slow on long wild hair: 46 s per step for the shape (8.8 GB), 10 minutes for that stage. Use `512` there.
+- No separate eyes and mouth, so no blinking or talking.

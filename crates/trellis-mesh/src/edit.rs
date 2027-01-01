@@ -343,16 +343,7 @@ fn closed_remesh(mesh: &Mesh, res: u32) -> Mesh {
     let bvh = Bvh::new(mesh);
     let mut out = remesh::remesh_dual_contour(mesh, &bvh, res, 1.0);
     clean::split_non_manifold(&mut out);
-    // A skin around an inner cavity points into it, so it encloses negative volume.
-    let (of_face, n) = clean::parts(&out);
-    let mut volume = vec![0f64; n];
-    for (f, &p) in out.faces.iter().zip(&of_face) {
-        let [a, b, c] = f.map(|i| out.vertices[i as usize]);
-        volume[p as usize] += dot(a, cross(b, c)) as f64;
-    }
-    let mut parts = of_face.iter();
-    out.faces.retain(|_| volume[*parts.next().unwrap() as usize] > 0.0);
-    clean::drop_unused_vertices(&mut out);
+    clean::drop_cavities(&mut out);
     // Take back the one-cell offset of the distance field; 0.9 as in the original, which keeps
     // creases from folding over.
     let hits = bvh.closest_many(&out.vertices);

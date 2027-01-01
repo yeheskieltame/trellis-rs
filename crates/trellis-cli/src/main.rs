@@ -45,6 +45,9 @@ struct ExportArgs {
     /// Skip the dual-contouring remesh (keeps the raw decoder topology).
     #[arg(long)]
     no_remesh: bool,
+    /// Close pits and slits up to about twice this many cells wide (3 suits hair, fur and feathers). Fine creases get shallower.
+    #[arg(long, value_name = "CELLS", conflicts_with = "no_remesh")]
+    close: Option<f32>,
     /// Keep polygons that can never be seen from outside (the original keeps them; about a quarter of the mesh).
     #[arg(long)]
     keep_hidden: bool,
@@ -65,6 +68,7 @@ impl ExportArgs {
             faces: self.faces,
             texture_size: self.texture_size,
             remesh: !self.no_remesh,
+            close: self.close,
             preview: !self.no_preview,
             keep_hidden: self.keep_hidden,
             normal_map: self.normal_map,

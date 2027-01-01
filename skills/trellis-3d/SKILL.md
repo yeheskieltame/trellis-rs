@@ -66,7 +66,9 @@ trellis generate photo.jpg -o out/chair.glb --json
 - Input: PNG/JPEG/WebP of a single object. Any background works; a transparent PNG skips
   background removal and gives the cleanest cut-out.
 - `--pipeline 1024_cascade` (default, the original's default, most detail): about 6 minutes on
-  an M5 16 GB. `--pipeline 512`: about 75 s, less fine detail. Use 512 for drafts and iteration.
+  an M5 16 GB. `--pipeline 512`: about 75 s, less fine detail. Use 512 for drafts and iteration,
+  and for long wild hair, on which 1024 takes more than 15 minutes.
+- Memory: `512 --turbo` peaks at about 5 GB, `1024_cascade` needs about 9 GB for its largest stage.
 - `--turbo`: about half the time (measured 139 s to 76 s, and 371 s to 193 s, at `1024_cascade`; about 40 s at `512`). Needs `trellis setup
   --turbo` once (5 GB); `ready` in `doctor` then says `512_turbo` and `1024_cascade_turbo`. As good as the original at `512`; very
   fine ornament at `1024` gets softer, so leave it out for the final version of such an object. Not for `pixal3d`.
@@ -76,6 +78,8 @@ trellis generate photo.jpg -o out/chair.glb --json
   for lighter files (defaults 1M faces, 4096 textures; a default GLB is ~80-110 MB).
 - Triangles that can never be seen from outside are removed, so the budget goes to the visible
   surface. `--keep-hidden` keeps them, as the original does.
+- `--close 3` closes pits and slits between strands of hair, fur and feathers (1 to 8 cells, closes up to about twice that
+  width) and drops the walls inside. Fine creases get shallower: not for engraving. For `generate` and `export`.
 - `--normal-map` bakes the detail lost in simplification; worth it below about 200k faces. `--ao`
   bakes ambient occlusion.
 - `--save-raw out/chair.trlvox` keeps the decoder output, so `trellis export` can re-export with

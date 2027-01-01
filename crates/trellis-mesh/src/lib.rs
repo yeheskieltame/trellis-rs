@@ -42,6 +42,8 @@ pub struct ExportOptions {
     /// Narrow-band dual-contouring remesh (the original's `remesh=True`).
     pub remesh: bool,
     pub remesh_band: f32,
+    /// Close pits and slits narrower than twice this many cells of the grid (only with `remesh`).
+    pub close: Option<f32>,
     /// Keep polygons that can never be seen from outside (the original does).
     pub keep_hidden: bool,
     /// Bake the detail lost in simplification into a normal map.
@@ -57,6 +59,7 @@ impl Default for ExportOptions {
             texture_size: 4096,
             remesh: true,
             remesh_band: 1.0,
+            close: None,
             keep_hidden: false,
             normal_map: false,
             occlusion: false,
@@ -108,7 +111,11 @@ pub fn export_glb(raw: &VoxelOutput, opts: &ExportOptions, path: &Path) -> anyho
     let bvh = timed("build BVH", || bvh::Bvh::new(&original));
 
     let mut mesh = if opts.remesh {
-        let m = timed("remesh", || remesh::remesh_dual_contour(&original, &bvh, raw.resolution as u32, opts.remesh_band));
+        let (res, band) = (raw.resolution as u32, opts.remesh_band);
+        let m = timed("remesh", || match opts.close {
+            Some(gap) => remesh::remesh_closed(&bvh, res, band, gap),
+            None => remesh::remesh_dual_contour(&original, &bvh, res, band),
+        });
         tracing::info!("remeshed: {} vertices, {} faces", m.vertices.len(), m.faces.len());
         m
     } else {

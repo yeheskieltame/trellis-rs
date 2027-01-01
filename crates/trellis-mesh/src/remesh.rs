@@ -3,6 +3,7 @@
 use rayon::prelude::*;
 
 use crate::bvh::Bvh;
+use crate::clean;
 use crate::mesh::{cross, dot, sub, Mesh};
 
 /// Voxels sharing the edge parallel to each axis through a voxel's max corner.
@@ -22,12 +23,44 @@ fn key(c: [u32; 3], n: u64) -> u64 {
 /// Rebuilds a consistently oriented surface at `resolution` from the unsigned
 /// distance to `original` (spec §3.3 with `band`, `project_back = 0`).
 pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f32) -> Mesh {
-    let res = resolution;
+    let eps = cells(band, band, resolution);
+    // Only distances below eps + limit can pass; the exact test decides.
+    dual_contour(resolution, band, |p, limit, seed| bvh.near(p, (eps + limit) * 1.001 + 1e-7, seed).map(|(d, tri)| (d - eps, tri)))
+}
+
+/// Like [`remesh_dual_contour`], and closes what is narrower than `2 * gap` cells: pits, slits and cracks. It is the
+/// surface a ball with a radius of `gap` cells touches when it rolls over the outside. Cavities nothing leads into become solid.
+pub fn remesh_closed(bvh: &Bvh, resolution: u32, band: f32, gap: f32) -> Mesh {
+    let gap = gap.max(band);
+    let (eps, radius) = (cells(band, gap, resolution), cells(gap, gap, resolution));
+    // Where the centre of the ball can go, without the walls of cavities: those enclose negative volume.
+    let mut reach = dual_contour(resolution, gap, |p, limit, seed| {
+        bvh.near(p, (radius + limit) * 1.001 + 1e-7, seed).map(|(d, tri)| (d - radius, tri))
+    });
+    clean::drop_cavities(&mut reach);
+    let ball = Bvh::new(&reach);
+    drop(reach);
+    let depth = radius - eps;
+    dual_contour(resolution, gap, |p, limit, seed| {
+        let (d, tri) = ball.near(p, (depth + limit) * 1.001 + 1e-7, seed)?;
+        // Out of the ball's reach, or in a cavity? That only shows later, so a block too large to tell stays in the search.
+        let solid = bvh.near(p, radius, u32::MAX).is_some() || (limit > depth && limit.is_finite());
+        Some((if solid { depth - d } else { depth + d }, tri))
+    })
+}
+
+/// `n` cells as a length, on the grid that leaves room for `band`.
+fn cells(n: f32, band: f32, res: u32) -> f32 {
+    (n as f64 * ((res as f64 + 3.0 * band as f64) / res as f64) / res as f64) as f32
+}
+
+/// The surface where `field` is zero, negative inside. `field(point, limit, seed)` gives the value and the triangle it
+/// comes from, `None` when the value is surely above `limit`; `seed` is a triangle close by.
+fn dual_contour(res: u32, band: f32, field: impl Fn([f32; 3], f32, u32) -> Option<(f32, u32)> + Sync) -> Mesh {
     assert!(res > 0);
     // aabb [-0.5, 0.5]^3: center 0, extent 1.
     let scale64 = (res as f64 + 3.0 * band as f64) / res as f64;
     let scale = scale64 as f32;
-    let eps = (band as f64 * scale64 / res as f64) as f32;
 
     // Step 1: sparse narrow band, coarse to fine.
     let mut r = res;
@@ -41,9 +74,8 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
         let thresh = (0.87 * (scale64 / r as f64)) as f32;
         let rf = r as f32;
         let p = c.map(|x| ((x as f32 + 0.5) / rf - 0.5) * scale);
-        // Only distances below eps + thresh can pass; the exact test decides.
-        let (dist, tri) = bvh.near(p, (eps + thresh) * 1.001 + 1e-7, seed)?;
-        ((dist - eps).abs() < thresh).then_some((c, tri))
+        let (value, tri) = field(p, thresh, seed)?;
+        (value.abs() < thresh).then_some((c, tri))
     };
     let r0 = r;
     let mut active: Vec<([u32; 3], u32)> = (0..r0 * r0 * r0)
@@ -78,7 +110,7 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
         vox.binary_search_by_key(&k, |e| e.0).ok().map(|i| vox[i].1)
     };
 
-    // Step 2: UDF - eps at every corner of an active voxel, one x plane after the other. The corners
+    // Step 2: the field at every corner of an active voxel, one x plane after the other. The corners
     // of a plane are four shifted copies of two sorted lists, which `sort` merges.
     let plane: Vec<usize> = (0..=res as u64).into_par_iter().map(|x| vox.partition_point(|e| e.0 < x * n_vox * n_vox)).collect();
     let n_vert = res + 1;
@@ -100,7 +132,7 @@ pub fn remesh_dual_contour(_original: &Mesh, bvh: &Bvh, resolution: u32, band: f
             at.iter()
                 .map(|&(k, seed)| {
                     let p = [x as u32, k / n_vert, k % n_vert].map(|x| (x as f32 / rf - 0.5) * scale);
-                    (k, bvh.near(p, f32::INFINITY, seed).map_or(f32::INFINITY, |h| h.0) - eps)
+                    (k, field(p, f32::INFINITY, seed).map_or(f32::INFINITY, |h| h.0))
                 })
                 .unzip()
         })
@@ -315,6 +347,41 @@ mod tests {
         check_closed_oriented(&out);
         assert_eq!(components(&out), 1);
         assert!(signed_volume(&out) > 0.0);
+    }
+
+    #[test]
+    fn closes_narrow_gaps_only() {
+        // Three boxes in a row: a slit of 2 cells between the first two, 12 cells to the third.
+        let (res, cell) = (128, 1.0 / 128.0);
+        let mut m = Mesh::default();
+        for x0 in [-20.0, 2.0, 34.0] {
+            let n = m.vertices.len() as u32;
+            m.vertices
+                .extend((0..8).map(|i| [x0 + 20.0 * (i & 1) as f32, 20.0 * (i >> 1 & 1) as f32, 20.0 * (i >> 2) as f32].map(|v| v * cell)));
+            let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+            m.faces.extend(quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).map(|f| f.map(|i| i + n)));
+        }
+        let bvh = Bvh::new(&m);
+        assert_eq!(
+            components(&remesh_dual_contour(&m, &bvh, res, 1.0)),
+            5,
+            "an outer skin for the joined pair or each box, and the cavities"
+        );
+        let out = remesh_closed(&bvh, res, 1.0, 3.0);
+        check_closed_oriented(&out);
+        assert_eq!(components(&out), 2, "two boxes became one, the third stays apart, no cavities");
+        // Flat sides stay where the plain remesh puts them.
+        let top = out.vertices.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
+        assert!((top - 21.0 * cell).abs() < 0.3 * cell, "top at {} cells", top / cell);
+    }
+
+    #[test]
+    fn closing_a_ball_leaves_no_hole() {
+        // The search starts at blocks of 8 cells. Some have their middle in the cavity and the surface in a corner.
+        let sphere = icosphere(5, 0.3);
+        let out = remesh_closed(&Bvh::new(&sphere), 256, 1.0, 3.0);
+        check_closed_oriented(&out);
+        assert_eq!(components(&out), 1, "the outside only");
     }
 
     #[test]

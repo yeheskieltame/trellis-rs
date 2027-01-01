@@ -104,6 +104,7 @@ pub(super) struct Photo {
     pub fov: String,
     pub faces: String,
     pub texture: u32,
+    pub close: bool,
     pub normal_map: bool,
     pub occlusion: bool,
     pub raw: bool,
@@ -185,6 +186,7 @@ impl Photo {
             fov: String::new(),
             faces: String::new(),
             texture: 0,
+            close: false,
             normal_map: false,
             occlusion: false,
             raw: false,
@@ -226,6 +228,9 @@ impl Photo {
             if let Some(fov) = decimal_number(&self.fov, "The field of view must be a number")? {
                 add(&["--fov", &fov.to_string()]);
             }
+        }
+        if self.close {
+            add(&["--close", "3"]);
         }
         if self.normal_map {
             add(&["--normal-map"]);
@@ -530,6 +535,7 @@ fn more(ui: &mut Ui, photo: &mut Photo) {
     if !ai {
         return;
     }
+    switch_row(ui, t("Close small pits"), t("For hair, fur and feathers; fine creases get shallower"), &mut photo.close);
     switch_row(ui, t("Normal map"), t("Fine detail stays visible on a light mesh"), &mut photo.normal_map);
     switch_row(ui, t("Ambient occlusion"), t("Soft shade in folds and corners"), &mut photo.occlusion);
     switch_row(ui, t("Keep the raw data"), t("Open it later to make the mesh again with other settings"), &mut photo.raw);
@@ -594,11 +600,11 @@ mod tests {
             words(&p),
             "--pipeline 1024_cascade --faces 500000 --texture-size 4096 --seed 7 --no-preview --turbo --save-raw /x/a.trlvox"
         );
-        (p.quality, p.raw, p.faces) = (Quality::Fast, false, "90.000".into());
-        assert_eq!(words(&p), "--pipeline 512 --faces 90000 --texture-size 2048 --seed 7 --no-preview --turbo");
+        (p.quality, p.raw, p.faces, p.close) = (Quality::Fast, false, "90.000".into(), true);
+        assert_eq!(words(&p), "--pipeline 512 --faces 90000 --texture-size 2048 --seed 7 --no-preview --turbo --close 3");
         p.ready.fast_turbo = false;
         assert!(!words(&p).contains("--turbo"));
-        (p.quality, p.fov) = (Quality::Camera, "35,5".into());
+        (p.quality, p.fov, p.close) = (Quality::Camera, "35,5".into(), false);
         assert!(words(&p).starts_with("--pipeline pixal3d") && words(&p).ends_with("--fov 35.5"));
         p.seed = "abc".into();
         assert_eq!(p.arguments(Path::new("a.glb")).unwrap_err().to_string(), "The variation must be a whole number");

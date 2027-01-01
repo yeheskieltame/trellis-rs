@@ -96,6 +96,10 @@ pub struct Options {
     pub turbo: bool,
 }
 
+/// Freed buffers MLX may keep for reuse, in bytes. Without a limit it kept everything: 12 GB at the peak for work that
+/// needs 5, and not faster.
+const CACHE: usize = 1_000_000_000;
+
 /// A normal lens. Phones see about 65 degrees, product renders often 30.
 pub const DEFAULT_FOV: f32 = 40.0;
 
@@ -184,6 +188,7 @@ impl Pipeline {
             let texture = &mut args.tex_slat_sampler.params;
             (texture.steps, texture.multistep) = (6, true);
         }
+        mlx_rs::memory::set_cache_limit(CACHE)?;
         Ok(Self { args, opts })
     }
 

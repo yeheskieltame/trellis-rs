@@ -172,6 +172,7 @@ fn schema_generate() -> Value {
             "texture_size": { "type": "integer", "default": 4096 },
             "remesh": { "type": "boolean", "default": true },
             "preview": { "type": "boolean", "default": true, "description": "Write <output>.preview.png." },
+            "close": { "type": "number", "minimum": 1, "maximum": 8, "description": "Close pits and slits up to about twice this many cells wide; 3 suits hair, fur and feathers. Fine creases get shallower." },
             "keep_hidden": { "type": "boolean", "default": false, "description": "Keep polygons that can never be seen from outside." },
             "normal_map": { "type": "boolean", "default": false, "description": "Bake detail lost in simplification into a normal map; use it below ~200000 faces." },
             "occlusion": { "type": "boolean", "default": false, "description": "Bake ambient occlusion." },
@@ -285,6 +286,7 @@ fn tools() -> Value {
                     "raw": { "type": "string" }, "output": { "type": "string" },
                     "faces": { "type": "integer", "default": 1000000 }, "texture_size": { "type": "integer", "default": 4096 },
                     "remesh": { "type": "boolean", "default": true }, "preview": { "type": "boolean", "default": true },
+                    "close": { "type": "number", "minimum": 1, "maximum": 8 },
                     "keep_hidden": { "type": "boolean", "default": false }, "normal_map": { "type": "boolean", "default": false },
                     "occlusion": { "type": "boolean", "default": false },
                     "wait_seconds": { "type": "integer", "default": 0, "maximum": MAX_WAIT_S }

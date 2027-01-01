@@ -240,6 +240,19 @@ fn face_area(mesh: &Mesh, f: &[u32; 3]) -> f64 {
     0.5 * norm(cross(sub(b, a), sub(c, a))) as f64
 }
 
+/// Drops the skins around inner cavities. Such a skin points into its cavity, so it encloses negative volume.
+pub fn drop_cavities(mesh: &mut Mesh) {
+    let (of_face, n) = parts(mesh);
+    let mut volume = vec![0f64; n];
+    for (f, &p) in mesh.faces.iter().zip(&of_face) {
+        let [a, b, c] = f.map(|i| mesh.vertices[i as usize]);
+        volume[p as usize] += dot(a, cross(b, c)) as f64;
+    }
+    let mut parts = of_face.iter();
+    mesh.faces.retain(|_| volume[*parts.next().unwrap() as usize] > 0.0);
+    drop_unused_vertices(mesh);
+}
+
 /// Keeps parts with at least `min_area` of the total surface, and of those only the `max_parts`
 /// largest. The largest part always stays. Returns the number of parts removed.
 pub fn remove_small_parts(mesh: &mut Mesh, min_area: f64, max_parts: usize) -> usize {

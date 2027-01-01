@@ -48,6 +48,9 @@ pub struct ExportParams {
     /// Write a contact-sheet PNG next to the GLB.
     #[serde(default = "default_true")]
     pub preview: bool,
+    /// Close pits and slits narrower than twice this many cells.
+    #[serde(default)]
+    pub close: Option<f32>,
     /// Keep polygons that can never be seen from outside.
     #[serde(default)]
     pub keep_hidden: bool,
@@ -64,6 +67,7 @@ impl Default for ExportParams {
             texture_size: default_texture_size(),
             remesh: true,
             preview: true,
+            close: None,
             keep_hidden: false,
             normal_map: false,
             occlusion: false,
@@ -72,11 +76,19 @@ impl Default for ExportParams {
 }
 
 impl ExportParams {
+    fn check(&self) -> Result<()> {
+        match self.close {
+            Some(gap) if !(1.0..=8.0).contains(&gap) => Err(InvalidInput("close must be between 1 and 8 cells".into()).into()),
+            Some(_) if !self.remesh => Err(InvalidInput("close is part of the remesh, leave that on".into()).into()),
+            _ => Ok(()),
+        }
+    }
     fn options(&self) -> ExportOptions {
         ExportOptions {
             target_faces: self.faces,
             texture_size: self.texture_size,
             remesh: self.remesh,
+            close: self.close,
             keep_hidden: self.keep_hidden,
             normal_map: self.normal_map,
             occlusion: self.occlusion,
@@ -152,6 +164,7 @@ fn export_and_preview(
     if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    params.check()?;
     let stats = trellis_mesh::export_glb(raw, &params.options(), output)?;
     let preview = if params.preview {
         let p = preview_path(output);
@@ -188,6 +201,7 @@ pub fn check(p: &GenerateParams) -> Result<PipelineType> {
 pub fn generate(p: &GenerateParams, emit: &mut dyn FnMut(Value)) -> Result<Value> {
     let t0 = Instant::now();
     let pipeline = check(p)?;
+    p.export.check()?;
     let img = Image8::open(&p.image).map_err(|e| InvalidInput(format!("{e:#}")))?;
     let output = p
         .output
